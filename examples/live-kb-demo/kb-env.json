@@ -1,0 +1,15 @@
+{
+  "system": "loan-system",
+  "knowledge_skill": ".agents/skills/loan-knowledge",
+  "apps_root": ".",
+  "apps": {
+    "loan-api": {
+      "path": "loan-api",
+      "description": "贷款联机接口服务（提款确认、业务状态落库）"
+    },
+    "loan-batch": {
+      "path": "loan-batch",
+      "description": "贷款批处理任务与外发客户端（贴息同步批任务、失败重试、核心外发）"
+    }
+  }
+}

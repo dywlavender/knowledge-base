@@ -1,0 +1,79 @@
+{
+  "system": "loan-system",
+  "knowledge_skill": ".agents/skills/loan-knowledge",
+  "apps_root": ".",
+  "apps": {
+    "loan-api": {
+      "path": "loan-api",
+      "description": "贷款联机接口服务"
+    },
+    "loan-batch": {
+      "path": "loan-batch",
+      "description": "贷款日终批任务与外发"
+    }
+  },
+  "logs": {
+    "storage_dir": ".kb-local/logs",
+    "sources": {
+      "loan-api": {
+        "application": {
+          "server_ip": "192.0.2.10",
+          "remote_path": "/var/log/loan-api/application.log",
+          "local_file": "application.jsonl",
+          "description": "UAT 第一台实例的接口异常及请求跟踪",
+          "sftp_export": {
+            "username": "logreader",
+            "identity_env": "LOAN_LOG_KEY_FILE",
+            "known_hosts_env": "LOAN_LOG_KNOWN_HOSTS"
+          },
+          "format": {
+            "kind": "jsonl",
+            "description": "UTF-8，每行一条事件；时间带时区",
+            "fields": {
+              "timestamp": "time",
+              "level": "level",
+              "trace_id": "traceId",
+              "business_id": "loanId",
+              "error_code": "errorCode"
+            }
+          }
+        },
+        "application-b": {
+          "server_ip": "192.0.2.11",
+          "remote_path": "/srv/loan-api/log/application.log",
+          "local_file": "application-b.jsonl",
+          "description": "UAT 第二台实例的接口异常及请求跟踪",
+          "sftp_export": {
+            "username": "logreader",
+            "identity_env": "LOAN_LOG_KEY_FILE",
+            "known_hosts_env": "LOAN_LOG_KNOWN_HOSTS"
+          },
+          "format": {
+            "kind": "jsonl",
+            "description": "UTF-8，每行一条事件；时间带时区",
+            "fields": {
+              "timestamp": "time",
+              "level": "level",
+              "trace_id": "traceId",
+              "business_id": "loanId",
+              "error_code": "errorCode"
+            }
+          }
+        }
+      }
+    }
+  },
+  "databases": {
+    "loan-uat-ro": {
+      "engine": "oracle19c",
+      "app": "loan-api",
+      "environment": "uat",
+      "host": "oracle-uat.example.test",
+      "port": 2484,
+      "service_name": "loan_uat.example.test",
+      "username": "LOAN_DIAG_RO",
+      "password_env": "LOAN_ORACLE_PASSWORD",
+      "ca_file_env": "LOAN_ORACLE_CA_FILE"
+    }
+  }
+}
