@@ -17,18 +17,45 @@ from pathlib import Path
 import re
 import sys
 from typing import Any
+from urllib.parse import unquote
 
 SKIP_DIRS = {"_research", "__pycache__"}
 MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
-# Match backticked `app/rel/path` or `app/rel/path#symbol` or `app/rel/path`（`symbol`）
+# Match backticked `app/rel/path` or `app/rel/path#symbol` (with optional `()`) or `app/rel/path`（`symbol`）
 CODE_ANCHOR_RE = re.compile(
-    r"`([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+?)(?:#([A-Za-z0-9_.-]+))?`"
-    r"(?:\s*[（(]\s*`([A-Za-z0-9_.-]+)`\s*[）)])?"
+    r"`([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+?)(?:#([A-Za-z0-9_.-]+)(?:\(\))?)?`"
+    r"(?:\s*[（(]\s*`([A-Za-z0-9_.-]+)(?:\(\))?`\s*[）)])?"
 )
-PITFALL_HEADING_RE = re.compile(r"^#{2,3}\s+.*(?:常见坑|踩坑|口径|待确认|注意事项|风险)", re.M)
+PITFALL_KEYWORD_RE = re.compile(r"(?:常见坑|踩坑|口径|待确认|注意事项|风险)")
+HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 APPS_ROOT_RE = re.compile(r"本地应用父目录\*{0,2}\s*[：:]\s*`([^`]+)`")
-REGISTERED_APP_RE = re.compile(r"^\s*[-*]\s+`([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)/`", re.M)
+REGISTERED_APP_RE = re.compile(
+    r"^\s*(?:[-*]|\|)\s*\*{0,2}`([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)/`\*{0,2}"
+)
 UNVERIFIED_RE = re.compile(r"\[未核验\]")
+
+
+def _iter_non_fenced_lines(text: str) -> list[tuple[int, str]]:
+    """Return (1-based lineno, line) tuples outside Markdown fenced code blocks."""
+    result: list[tuple[int, str]] = []
+    fence_char: str | None = None
+    fence_len = 0
+    for lineno, line in enumerate(text.splitlines(), 1):
+        fence_match = FENCE_RE.match(line)
+        if fence_match:
+            token = fence_match.group(1)
+            if fence_char is None:
+                fence_char = token[0]
+                fence_len = len(token)
+                continue
+            if token[0] == fence_char and len(token) >= fence_len and line.strip() == token:
+                fence_char = None
+                fence_len = 0
+                continue
+        if fence_char is None:
+            result.append((lineno, line))
+    return result
 
 
 def _resolve_path(base: Path, raw: str) -> Path:
@@ -88,19 +115,25 @@ def parse_skill_apps_root(skill_dir: Path) -> Path | None:
 
 
 def parse_registered_apps(skill_dir: Path, apps_root: Path) -> dict[str, Path]:
-    """Read app directory paths declared in SKILL.md (supports nested paths like parent/app)."""
-    skill_md = skill_dir / "SKILL.md"
-    if not skill_md.is_file():
-        return {}
+    """Read app directory paths declared in SKILL.md or architecture.md (supports list/table & nested paths)."""
     registered: dict[str, Path] = {}
     apps_root = apps_root.resolve()
-    for match in REGISTERED_APP_RE.finditer(skill_md.read_text(encoding="utf-8")):
-        rel = match.group(1).strip().strip("/")
-        if not rel or ".." in Path(rel).parts:
+    for filename in ("SKILL.md", "architecture.md"):
+        doc = skill_dir / filename
+        if not doc.is_file():
             continue
-        candidate = (apps_root / rel).resolve()
-        if candidate.is_dir() and candidate.is_relative_to(apps_root):
-            registered[rel] = candidate
+        for _, line in _iter_non_fenced_lines(doc.read_text(encoding="utf-8")):
+            match = REGISTERED_APP_RE.match(line)
+            if not match:
+                continue
+            rel = match.group(1).strip().strip("/")
+            if not rel or ".." in Path(rel).parts:
+                continue
+            candidate = (apps_root / rel).resolve()
+            if candidate.is_dir() and candidate.is_relative_to(apps_root):
+                registered[rel] = candidate
+        if registered:
+            return registered
     return registered
 
 
@@ -177,10 +210,10 @@ def _split_app_and_rel(clean_path: str, known_apps: set[str]) -> tuple[str, str]
 
 
 def extract_anchors(text: str, known_apps: set[str]) -> list[dict[str, Any]]:
-    """Extract code anchors referencing known local application directories."""
+    """Extract code anchors referencing known local application directories (outside fenced code blocks)."""
     anchors: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str | None]] = set()
-    for lineno, line in enumerate(text.splitlines(), 1):
+    for lineno, line in _iter_non_fenced_lines(text):
         for match in CODE_ANCHOR_RE.finditer(line):
             raw_path = match.group(1).strip()
             symbol = match.group(2) or match.group(3)
@@ -206,7 +239,7 @@ def extract_anchors(text: str, known_apps: set[str]) -> list[dict[str, Any]]:
 
 def extract_links(text: str) -> list[tuple[int, str]]:
     links: list[tuple[int, str]] = []
-    for lineno, line in enumerate(text.splitlines(), 1):
+    for lineno, line in _iter_non_fenced_lines(text):
         for match in MD_LINK_RE.finditer(line):
             raw = match.group(1).strip()
             if not raw or "://" in raw or raw.startswith("#") or raw.startswith("mailto:"):
@@ -216,17 +249,32 @@ def extract_links(text: str) -> list[tuple[int, str]]:
 
 
 def extract_pitfall_section(text: str) -> str:
-    """Extract the '常见坑 / 口径差异 / 待确认' section text if present."""
-    match = PITFALL_HEADING_RE.search(text)
-    if not match:
+    """Extract '常见坑 / 口径差异 / 待确认' section(s), preferring ## headings over nested ### headings."""
+    lines = text.splitlines()
+    headings: list[tuple[int, int, str]] = []
+    for lineno, line in _iter_non_fenced_lines(text):
+        match = HEADING_RE.match(line)
+        if match:
+            headings.append((lineno - 1, len(match.group(1)), match.group(2)))
+
+    if not headings:
         return ""
-    start = match.start()
-    heading_line = text[start:].splitlines()[0]
-    level = len(heading_line) - len(heading_line.lstrip("#"))
-    rest = text[match.end() :]
-    next_heading = re.search(rf"^#{{1,{level}}}\s+", rest, re.M)
-    section = text[start : match.end() + next_heading.start()] if next_heading else text[start:]
-    return section.strip()
+
+    sections_by_level: dict[int, list[str]] = {2: [], 3: []}
+    for idx, (start_idx, level, title) in enumerate(headings):
+        if level not in (2, 3) or not PITFALL_KEYWORD_RE.search(title):
+            continue
+        end_idx = len(lines)
+        for next_start, next_level, _ in headings[idx + 1 :]:
+            if next_level <= level:
+                end_idx = next_start
+                break
+        block = "\n".join(lines[start_idx:end_idx]).strip()
+        if block:
+            sections_by_level[level].append(block)
+
+    chosen = sections_by_level[2] or sections_by_level[3]
+    return "\n\n".join(chosen)
 
 
 def resolve_context(
@@ -282,6 +330,7 @@ def validate_skill(
     doc_files = iter_doc_files(skill_dir)
     issues: list[dict[str, Any]] = []
     unverified_by_doc: dict[str, int] = {}
+    unanchored_business_docs: list[str] = []
     total_links = 0
     total_anchors = 0
 
@@ -308,10 +357,14 @@ def validate_skill(
 
         for lineno, raw_target in extract_links(text):
             total_links += 1
-            path_part = raw_target.split("#", 1)[0]
+            path_part = raw_target.split("#", 1)[0].split("?", 1)[0]
             if not path_part:
                 continue
             resolved = (doc.parent / path_part).resolve()
+            if not resolved.exists():
+                decoded = unquote(path_part)
+                if decoded != path_part:
+                    resolved = (doc.parent / decoded).resolve()
             if not resolved.exists():
                 issues.append(
                     {
@@ -323,7 +376,11 @@ def validate_skill(
                     }
                 )
 
-        for anchor in extract_anchors(text, known_apps):
+        doc_anchors = extract_anchors(text, known_apps)
+        if rel_doc.startswith("business/") and doc.name.upper() != "INDEX.MD" and not doc_anchors:
+            unanchored_business_docs.append(rel_doc)
+
+        for anchor in doc_anchors:
             total_anchors += 1
             app_dir = app_paths[anchor["app"]].resolve()
             target = (app_dir / anchor["path"]).resolve()
@@ -387,6 +444,7 @@ def validate_skill(
         "checked_anchors": total_anchors,
         "unverified_count": sum(unverified_by_doc.values()),
         "unverified_by_doc": unverified_by_doc,
+        "unanchored_business_docs": unanchored_business_docs,
         "issues": issues,
     }
 
@@ -492,6 +550,11 @@ def render_report_md(result: dict[str, Any]) -> str:
         for doc, count in sorted(result["unverified_by_doc"].items()):
             lines.append(f"- `{doc}`：{count} 处 `[未核验]`")
         lines.append("")
+    if result.get("unanchored_business_docs"):
+        lines.extend(["## 零锚点业务文档提醒（不阻塞通过，`affected` 无法反查命中）", ""])
+        for doc in sorted(result["unanchored_business_docs"]):
+            lines.append(f"- `{doc}`：未检测到有效代码锚点，请核对是否遗漏或格式有误")
+        lines.append("")
     return "\n".join(lines)
 
 
@@ -569,9 +632,16 @@ def main(argv: list[str] | None = None) -> int:
                     f"校验完成：文档 {res['checked_docs']} 篇｜链接 {res['checked_links']} 处｜"
                     f"代码锚点 {res['checked_anchors']} 处｜问题 {len(res['issues'])} 处"
                     + (f"｜[未核验] {res['unverified_count']} 处" if res["unverified_count"] else "")
+                    + (
+                        f"｜零锚点业务文档 {len(res['unanchored_business_docs'])} 篇"
+                        if res.get("unanchored_business_docs")
+                        else ""
+                    )
                 )
                 for item in res["issues"]:
                     print(f"  - {item['doc']}:{item['line']} [{item['kind']}] {item['detail']}")
+                for doc in res.get("unanchored_business_docs") or []:
+                    print(f"  ! [提醒] {doc} 未检测到有效代码锚点（affected 无法反查命中）")
             return 0 if res["status"] == "ok" else 1
 
         if args.cmd == "affected":

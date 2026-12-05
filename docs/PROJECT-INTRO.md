@@ -10,7 +10,7 @@
 
 | 核心维度 | 我们怎么做的 | 为什么这么做 |
 | --- | --- | --- |
-| **知识载体** | 把每个系统的业务知识直接做成一个**自包含 Skill**（`.agents/skills/<系统>-knowledge/`），与 7 个底座方法 Skill 平级存放，内部只放 `SKILL.md`、`architecture.md`、`business/*.md` 三层文件 | 直接复用现有 Coding Agent 的原生触发与按需加载能力，不需要另建平台；由 `<系统>-knowledge/SKILL.md` 直接承担业务问答入口与目录导航，避免额外设置 `knowledge-qa` 造成触发路由竞争或目录双处维护 |
+| **知识载体与渐进拆分** | 把每个系统的业务知识做成一个**自包含 Skill**（`.agents/skills/<系统>-knowledge/`），与 7 个底座方法 Skill 平级存放。严格分离逻辑层与数据层：`SKILL.md` 保持 20~30 行极薄入口（只放触发词、位置指向与查证纪律，不手工维护全量目录）；起步建 1 份 `architecture.md` + `business/*.md`，随着系统变大按 `knowledge-build` 阈值自然拆分（单横切板块超 ~150–200 行拆独立 `.md` 如 `retrieval.md`/`mechanisms.md`；`business/` 超 20 篇按业务域建子目录） | 直接复用现有 Coding Agent 的原生触发能力；`SKILL.md` 保持极薄不膨胀，避免多人新增业务文档时在入口文件产生合并冲突；起步零过度设计、长大可平滑拆分，`kb_check.py` 递归校验全目录天然兼容 |
 | **文档格式与锚点** | 全部采用**纯自然 Markdown**（3 块必选骨架：核心结论与主链路、代码/数据定位、常见坑/口径差异/待确认），代码定位只写逻辑锚点（`` `app/path#symbol` `` 与 YAML 点号键），不写 YAML Frontmatter、不绑行号、不算代码哈希 | 代码加注释、加日志、调格式时**零误报**，保住低维护成本；但只要删文件、改路径或重命名类/方法/配置键，`kb_check.py check` 仍能确定性拦截；同时按需展开业务段落，避免强制套空模板制造废话 |
 | **Git 边界与工具分工** | **知识建库、更新与体检全程不用 Git**；Git 仅在本地代码评审（`knowledge-code-review`）时使用，用来把应用仓的 `git diff --name-only` 管道喂给 `kb_check.py affected`；不做分词搜索和问答包装脚本 | 兼容本地多应用多分支并行、配置/SQL 独立仓及非 Git 目录，降低冷启动门槛；搜索与推理是现代 Agent 强项，脚本只保留它最擅长的确定性校验（`check`）与改动反查（`affected`） |
 | **目录与环境隔离** | 5 个 Skill 共用的 [kb_check.py](../kb_check.py) 保留在根目录（单文件、零第三方依赖）；可选的日志与只读查库工具整套内嵌到 `knowledge-log-analysis/scripts/` + `references/`；个人代码路径、日志机 IP 与只读库配置统一收口到本机私有的 `kb-env.json` | 业务知识包内零个人绝对路径、零 IP、零密码，便于后续团队共享；可选排障工具彻底自包含，不用的团队删掉一个目录即可；本机环境差异全在 `kb-env.json` 一处吸收 |
@@ -72,9 +72,9 @@ flowchart LR
 #### 做法与产出
 通过 [knowledge-build](../.agents/skills/knowledge-build/SKILL.md) 分两步生成并维护 `.agents/skills/<系统>-knowledge/`，再由 `kb_check.py check` 做确定性体检：
 
-1. **产出 1 — 持久业务知识 Skill（3 层极简结构）**：
-   - `SKILL.md`：业务触发词、逻辑应用清单、文档目录与 **4 条查证纪律**（先定新老体系/路由分流再查细节、回答前必回真仓核验、逐条标注所属应用、外部黑盒诚实标 `[未核验]`）。
-   - `architecture.md`：聚焦系统分工、**新老体系/分流判定**、**按线索找代码与高频误区**、以及跨功能公共机制与共性风险（公共机制只写一次，业务文档只链接不复制）。例如 [architecture.md](../examples/live-kb-demo/.agents/skills/loan-knowledge/architecture.md) 中的高频误区指引：
+1. **产出 1 — 持久业务知识 Skill（逻辑层极薄 + 数据层按需渐进拆分）**：
+   - `SKILL.md`（20~30 行极薄入口）：只写业务触发词、数据位置指向（`architecture.md`、`business/`、`kb-env.json`）与 **4 条检索查证纪律**（先判体系再找细节、有代码线索先跑 `affected`、回答前必回真仓核验、逐条标注所属应用并对外部标 `[未核验]`）；不塞具体业务正文和全量目录。
+   - `architecture.md`（横切总入口）：起步一份承载系统应用分工、**新老体系/分流判定**、**按线索找代码与高频误区**、跨功能公共机制与共性坑（只写一次，业务文档只链接不复制）；当某一板块超过 ~150–200 行或存在独立大后台时，按 `knowledge-build` 规范拆出 `retrieval.md`、`mechanisms.md`、`admin-console.md` 等同级文档并在此挂链。例如 [architecture.md](../examples/live-kb-demo/.agents/skills/loan-knowledge/architecture.md) 中的高频误区指引：
      > `loan-api` 只落 `subsidy_sync_status=PENDING` 并不触发实际外发，不要在联机应用里寻找核心推送 HTTP 调用。
    - `business/<业务主题>.md`：一题一档，只写主链路、代码/数据锚点、常见坑、**「代码实走 vs 老文档」差异对账**与 `[未核验]` 清单。以下是仓库示例 [提款贴息同步.md](../examples/live-kb-demo/.agents/skills/loan-knowledge/business/%E6%8F%90%E6%AC%BE%E8%B4%B4%E6%81%AF%E5%90%8C%E6%AD%A5.md) 的真实片段：
      ```markdown
@@ -161,9 +161,9 @@ flowchart TB
 
         subgraph Assets["2. 知识资产层：业务知识 Skill (.agents/skills/系统-knowledge/)"]
             direction LR
-            A1["SKILL.md (触发词 · 应用清单 · 文档目录 · 查证纪律)"]
-            A2["architecture.md (体系分流 · 线索查码 · 公共机制 · 共性坑)"]
-            A3["business/*.md (主流程 · 逻辑代码锚点 · 常见坑 · 老文档差异)"]
+            A1["SKILL.md (极薄入口：触发词 · 位置指向 · 查证纪律)"]
+            A2["architecture.md (横切总入口，超厚按需拆 retrieval/mechanisms 等)"]
+            A3["business/*.md (主流程 · 逻辑代码锚点 · 常见坑；超20篇按域建子目录)"]
         end
 
         subgraph Tools["3. 极简工具层"]

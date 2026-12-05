@@ -32,9 +32,9 @@ flowchart TB
 
         subgraph Assets["2. 知识资产层：业务知识 Skill (.agents/skills/系统-knowledge/)"]
             direction LR
-            A1["SKILL.md (触发词 · 应用清单 · 文档目录 · 查证纪律)"]
-            A2["architecture.md (系统全貌 · 公共机制 · 线索查码)"]
-            A3["business/*.md (主流程 · 代码锚点 · 常见坑 · 未核验标记)"]
+            A1["SKILL.md (极薄入口：触发词 · 位置指向 · 查证纪律)"]
+            A2["architecture.md (架构/横切总入口，超厚按需拆 retrieval/mechanisms 等)"]
+            A3["business/*.md (主流程 · 代码锚点 · 常见坑；超20篇按域建子目录)"]
         end
 
         subgraph Tools["3. 轻工具层"]
@@ -110,7 +110,7 @@ flowchart LR
 | --- | --- | --- |
 | **文档格式** | 纯自然 Markdown，只要求 3 个必选骨架（核心结论与主流程、代码/数据锚点、常见坑/差异/未核验） | 不使用 YAML Frontmatter、行号锚点、代码片段 SHA-256 哈希或固定 7 节重模板（避免维护成本压垮团队） |
 | **问答触发** | 由 `<系统>-knowledge/SKILL.md` 直接承担触发与导航 | 不单独设立 `knowledge-qa` Skill（避免与 `<系统>-knowledge` 产生触发路由竞争） |
-| **文档目录与草稿** | `SKILL.md` 本身即入口与目录 | 不在业务知识 Skill 内额外建 `docs/INDEX.md` 或 `docs/_research/`（减少双处维护与草稿污染） |
+| **入口与目录** | `SKILL.md` 只放纯流程与查证纪律（20~30 行极薄入口）；起步一份 `architecture.md` + `business/*.md`，超阈值按需拆横切文档或按业务域建子目录 | 不把全量文档目录或具体细则塞进 `SKILL.md`（防膨胀与多人冲突），不在业务知识 Skill 内堆 `docs/_research/` 副产物 |
 | **检索与脚本** | 只有 `kb_check.py`（`check` / `affected`） | 不写分词搜索、`ask` 封装脚本或强制 `testcases.json`（搜索推理是现代 Agent 强项，脚本只保留确定性校验） |
 | **Git 角色** | 仅 `knowledge-code-review` 读取本地应用仓 Git | 知识建库、更新与体检零 Git 依赖（兼容本地多应用目录、非 Git 或多仓异构环境） |
 | **系统范围** | v1 聚焦**单系统多应用**，跨系统调用只记本侧入参/出参，对端标 `[未核验]` | 不在单系统未跑顺前硬做跨系统统一图谱（二期通过并列挂载多个系统 Skill + 薄交接清单演进） |
@@ -124,7 +124,7 @@ flowchart LR
 | 路径 | 角色 | 说明 |
 | --- | --- | --- |
 | [kb_check.py](kb_check.py) | 唯一根目录核心 CLI（必选） | 零依赖、零 Git，被 5 个底座 Skill 共用；提供 `check`（链接与代码锚点体检）与 `affected`（改动文件反查受影响文档及「常见坑」） |
-| [kb-env.example.json](kb-env.example.json) | 环境配置模板 | 本机私有 `kb-env.json` 的统一样例：必填 `system` / `apps`，可选 `knowledge_skill` / `apps_root` / `logs` / `databases` |
+| [kb-env.example.json](kb-env.example.json) | 环境配置模板 | 本机私有 `kb-env.json` 的统一样例：基础必填 `system` / `knowledge_skill` / `apps_root` / `apps`，按需选填 `logs` / `databases` |
 | `.agents/skills/` | 底座方法层（7 个 Skill） | 见下表，覆盖建库维护、需求评审、开发、代码评审、测试设计、缺陷复盘与日志/只读查库排查（其中 `knowledge-log-analysis/` 自带内嵌脚本 `scripts/diagnostics.py`、`scripts/runtime/` 与 `references/` 手册） |
 | [examples/live-kb-demo/](examples/live-kb-demo/) | 可运行示例 | 单系统多应用（`loan-api` + `loan-batch`）的完整 `kb-env.json` 与业务知识 Skill 示例（[loan-knowledge/SKILL.md](examples/live-kb-demo/.agents/skills/loan-knowledge/SKILL.md)） |
 | [docs/LIVE-KNOWLEDGE-BASE.md](docs/LIVE-KNOWLEDGE-BASE.md) | 设计与使用指南 | v1 单系统多应用目录布局、环境配置与维护闭环说明 |
@@ -135,10 +135,10 @@ flowchart LR
 | Skill | 职责边界 |
 | --- | --- |
 | [knowledge-build](.agents/skills/knowledge-build/SKILL.md) | 为本地多应用业务系统冷启动或增量维护 `.agents/skills/<系统>-knowledge/`（附结构模板 [SYSTEM-CARD-TEMPLATE.md](.agents/skills/knowledge-build/references/SYSTEM-CARD-TEMPLATE.md)）；零 Git |
-| [knowledge-requirement-review](.agents/skills/knowledge-requirement-review/SKILL.md) | 对照现行架构/业务规则与「常见坑」评审需求、原型或方案，找歧义、冲突与遗漏；不代业务拍板 |
-| [knowledge-code-development](.agents/skills/knowledge-code-development/SKILL.md) | 在授权分支按需求改代码并补/跑单测，改前看同类「常见坑」，改后列出受影响的业务文档 |
-| [knowledge-code-review](.agents/skills/knowledge-code-review/SKILL.md) | 唯一使用本地应用仓 Git 的流程：`git diff` 管道喂给 `kb_check.py affected`，只读评审并报告有证据的缺陷 |
-| [knowledge-test-design](.agents/skills/knowledge-test-design/SKILL.md) | 结合业务分支与「常见坑」设计可执行、可判定的边界与回归测试用例；只设计不运行 |
+| [knowledge-requirement-review](.agents/skills/knowledge-requirement-review/SKILL.md) | 逐句拆需求条款，按[隐性规格清单](.agents/skills/knowledge-requirement-review/references/IMPLICIT-SPEC-CHECKLIST.md)与[深度推演标尺](.agents/skills/knowledge-requirement-review/references/REVIEW-DEPTH-GUIDE.md)追问需求没写的点并做极端样本干跑，对照现行代码与「常见坑」找冲突与遗漏，交付条款覆盖表、待确认问题与任务拆分；不代业务拍板 |
+| [knowledge-code-development](.agents/skills/knowledge-code-development/SKILL.md) | 在授权分支按需求改代码并补/跑单测；改前拆条款与任务、定下隐性规格做法并看同类「常见坑」，交付条款实现自查表与受影响的业务文档 |
+| [knowledge-code-review](.agents/skills/knowledge-code-review/SKILL.md) | 唯一使用本地应用仓 Git 的流程：先把需求逐条追溯到改后代码找漏实现，再用 `git diff` 管道喂给 `kb_check.py affected` 并按隐性规格核对改动，只读报告有证据的缺陷 |
+| [knowledge-test-design](.agents/skills/knowledge-test-design/SKILL.md) | 每个需求条款至少一条用例，结合隐性规格、业务分支与「常见坑」设计边界与回归用例，附条款覆盖表；只设计不运行 |
 | [knowledge-defect-analysis](.agents/skills/knowledge-defect-analysis/SKILL.md) | 复盘功能缺陷、测试失败或线上异常的根因与漏检原因，并将防复发核查点回写到对应文档的「常见坑」 |
 | [knowledge-log-analysis](.agents/skills/knowledge-log-analysis/SKILL.md) | 自包含的可选运行态排查 Skill：内置 [scripts/diagnostics.py](.agents/skills/knowledge-log-analysis/scripts/diagnostics.py)（`list-log-sources` / `search-logs` / `register-log-export` / `describe-db` / `query-db`）及 [日志查询参考](.agents/skills/knowledge-log-analysis/references/LOG-ANALYSIS.md)、[只读查库参考](.agents/skills/knowledge-log-analysis/references/DATABASE-QUERY.md)，共用 `kb-env.json` |
 
@@ -146,10 +146,10 @@ flowchart LR
 
 ```text
 .agents/skills/<系统>-knowledge/
-├── SKILL.md           # 触发词、系统简介、应用清单（无本机路径）、文档目录、4 条查证纪律
-├── architecture.md    # 系统架构全貌、多路由/层级消歧、线索查码方法、公共机制与共性踩坑
+├── SKILL.md           # 极薄检索入口（20~30 行）：触发词、位置指向、检索与查证纪律（不塞全量目录）
+├── architecture.md    # 横切总入口：应用分工、体系分流、查码线索、公共机制与共性坑（单板块超 ~150-200 行可按需拆出 retrieval.md / mechanisms.md / 独立子系统文档）
 └── business/
-    └── <业务主题>.md   # 纯 Markdown：核心结论与主流程 / 代码与数据锚点 / 常见坑、老文档差异与 [未核验]
+    └── <业务主题>.md   # 纯 Markdown（≤20 篇扁平存放，>20 篇按业务域建子目录）：核心结论与主流程 / 代码与数据锚点 / 常见坑、老文档差异与 [未核验]
 ```
 
 ---
@@ -184,12 +184,12 @@ python3 -B -m unittest discover -s tests -v
 | 场景 | 对 Agent 的典型指令 | 触发的 Skill |
 | --- | --- | --- |
 | 冷启动建库 | 用 `knowledge-build` 为当前目录的 `<系统名>` 初始化 `.agents/skills/<系统>-knowledge/`，先建 `SKILL.md` 和 `architecture.md`。 | `knowledge-build` |
-| 增量沉淀 | 把「提款后贴息编号同步」整理到 `<系统>-knowledge/business/提款贴息同步.md`，更新目录并跑 `kb_check.py check`。 | `knowledge-build` |
+| 增量沉淀 | 把「提款后贴息编号同步」整理到 `<系统>-knowledge/business/提款贴息同步.md`，并跑 `kb_check.py check`。 | `knowledge-build` |
 | 业务问答 | 提款成功后贴息编号何时同步？失败如何重试？给出源码出处。 | 自动命中 `<系统>-knowledge` |
-| 需求评审 | 对照 `<系统>-knowledge` 里的现行规则和「常见坑」，评审这份需求有哪些冲突和遗漏。 | `knowledge-requirement-review` |
-| 开发实现 | 在 `<应用目录>` 实现这条需求并补单测，改前核查同类「常见坑」，改后列出受影响的业务文档。 | `knowledge-code-development` |
-| 代码评审 | 审一下 `<应用目录>` 当前改动（或 `main...feature/xxx`），联动 `<系统>-knowledge` 排查业务影响与常见坑。 | `knowledge-code-review` |
-| 测试设计 | 结合 `<系统>-knowledge` 的分支和「常见坑」，为本次改动设计回归测试用例。 | `knowledge-test-design` |
+| 需求评审 | 对照 `<系统>-knowledge` 里的现行规则和「常见坑」，逐条评审这份需求，列出需求没写清的排序、文件命名格式等隐性规格，并评审任务拆分。 | `knowledge-requirement-review` |
+| 开发实现 | 在 `<应用目录>` 实现这条需求并补单测，改前核查同类「常见坑」，交付条款实现自查表和受影响的业务文档。 | `knowledge-code-development` |
+| 代码评审 | 对照这份需求审一下 `<应用目录>` 当前改动（或 `main...feature/xxx`），逐条查有没有漏实现，联动 `<系统>-knowledge` 排查业务影响与常见坑。 | `knowledge-code-review` |
+| 测试设计 | 结合需求条款、`<系统>-knowledge` 的分支和「常见坑」，为本次改动设计回归测试用例并给出条款覆盖表。 | `knowledge-test-design` |
 | 缺陷复盘 | 复盘这次漏推原因，并把防复发核查点回写到 `<系统>-knowledge` 对应文档的「常见坑」。 | `knowledge-defect-analysis` |
 | 运行排障（可选） | 按请求号与时间窗查 `kb-env.json` 中登记的日志源或只读库表。 | `knowledge-log-analysis` |
 

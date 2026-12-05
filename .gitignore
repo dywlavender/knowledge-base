@@ -1,2 +1,3 @@
 .DS_Store
 /kb-env.json
+__pycache__/

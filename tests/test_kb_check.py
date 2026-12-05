@@ -280,6 +280,100 @@ class BusinessKnowledgeSkillTests(unittest.TestCase):
             self.assertIn("批任务先后顺序导致漏推", docs["business/提款贴息同步.md"]["pitfalls"])
             self.assertIn("批任务先后时序竞态", docs["architecture.md"]["pitfalls"])
 
+    def test_parenthesized_anchors_fenced_blocks_and_unanchored_doc_reminder(self):
+        with tempfile.TemporaryDirectory(prefix="kb-check-edge-") as tmp:
+            root = Path(tmp).resolve()
+            shutil.copytree(DEMO, root, dirs_exist_ok=True)
+            skill = root / ".agents/skills/loan-knowledge"
+
+            # 1. Parenthesized method anchor works + percent-encoded Chinese link works + fenced code block paths/links are ignored.
+            (skill / "business/带括号与代码块.md").write_text(
+                "# 带括号与代码块测试\n\n"
+                "- 有效锚点：`loan-api/src/drawdown/service.py#confirm_drawdown()`\n"
+                "- 编码中文互链：[提款贴息同步](%E6%8F%90%E6%AC%BE%E8%B4%B4%E6%81%AF%E5%90%8C%E6%AD%A5.md#业务结论与主链路)\n\n"
+                "```sh\n"
+                "# 代码块里的假锚点与假链接不应被误报\n"
+                "echo `loan-api/src/not_exists.py#ghost_fn`\n"
+                "# [假链接](not-exists.md)\n"
+                "```\n",
+                encoding="utf-8",
+            )
+            # 2. Zero-anchor business doc produces non-blocking reminder; INDEX.md does not.
+            (skill / "business/纯文字说明.md").write_text("# 纯文字\n\n没有任何代码锚点。\n", encoding="utf-8")
+            (skill / "business/INDEX.md").write_text("# 索引\n\n- [提款贴息同步](提款贴息同步.md)\n", encoding="utf-8")
+
+            _, out, _ = run_check(skill, root, "--json", "check")
+            res = json.loads(out)
+            self.assertEqual(res["status"], "ok")
+            self.assertEqual(res["issues"], [])
+            self.assertEqual(res["unanchored_business_docs"], ["business/纯文字说明.md"])
+
+            # Parenthesized anchor is also matched by `affected`.
+            _, aff_out, _ = run_check(
+                skill, root, "--json", "affected", "--file", "loan-api/src/drawdown/service.py"
+            )
+            aff_docs = {d["doc"] for d in json.loads(aff_out)["affected_docs"]}
+            self.assertIn("business/带括号与代码块.md", aff_docs)
+
+            # Broken parenthesized symbol is caught instead of silently skipped.
+            (skill / "business/带括号与代码块.md").write_text(
+                "# 坏符号\n\n- `loan-api/src/drawdown/service.py#nonexistent_fn()`\n",
+                encoding="utf-8",
+            )
+            _, bad_out, _ = run_check(skill, root, "--json", "check", expect_code=1)
+            bad_res = json.loads(bad_out)
+            self.assertEqual([i["kind"] for i in bad_res["issues"]], ["missing_symbol"])
+
+    def test_pitfall_extraction_prefers_h2_merges_sections_and_supports_table_apps(self):
+        with tempfile.TemporaryDirectory(prefix="kb-check-pitfall-table-") as tmp:
+            root = Path(tmp).resolve()
+            shutil.copytree(DEMO, root, dirs_exist_ok=True)
+            skill = root / ".agents/skills/loan-knowledge"
+
+            # Replace architecture.md app list with Markdown table format.
+            (skill / "architecture.md").write_text(
+                "# 贷款系统架构\n\n"
+                "| 应用目录 | 职责 |\n"
+                "| --- | --- |\n"
+                "| `loan-api/` | 联机服务 |\n"
+                "| **`loan-batch/`** | 日终批任务 |\n",
+                encoding="utf-8",
+            )
+            # Business doc with a prose ### heading containing '风险', plus two ## sections and a fenced block.
+            (skill / "business/提款贴息同步.md").write_text(
+                "# 提款贴息同步\n\n"
+                "## 业务结论与主链路\n\n"
+                "### 风险校验逻辑\n\n"
+                "这里是正文里的前置风控说明，不应抢占常见坑。\n\n"
+                "## 代码与数据定位\n\n"
+                "- `loan-batch/src/jobs/subsidy_sync.py#sync_subsidy_code`\n\n"
+                "## 常见坑\n\n"
+                "- 真正的常见坑 A。\n\n"
+                "```python\n"
+                "# 代码块里的注释不应截断本节\n"
+                "x = 1\n"
+                "```\n\n"
+                "- 真正的常见坑 B。\n\n"
+                "## 口径差异\n\n"
+                "- 老文档写 5 次，代码实走 MAX_RETRY。\n",
+                encoding="utf-8",
+            )
+
+            _, check_out, _ = run_check(skill, root, "--json", "check")
+            check_res = json.loads(check_out)
+            self.assertEqual(check_res["status"], "ok")
+            self.assertEqual(check_res["discovered_apps"], ["loan-api", "loan-batch"])
+
+            _, aff_out, _ = run_check(
+                skill, root, "--json", "affected", "--file", "loan-batch/src/jobs/subsidy_sync.py"
+            )
+            docs = {d["doc"]: d for d in json.loads(aff_out)["affected_docs"]}
+            pitfalls = docs["business/提款贴息同步.md"]["pitfalls"]
+            self.assertNotIn("风险校验逻辑", pitfalls)
+            self.assertIn("真正的常见坑 A", pitfalls)
+            self.assertIn("真正的常见坑 B", pitfalls)
+            self.assertIn("老文档写 5 次", pitfalls)
+
 
 if __name__ == "__main__":
     unittest.main()
