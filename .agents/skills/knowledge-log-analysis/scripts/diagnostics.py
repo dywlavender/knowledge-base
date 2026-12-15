@@ -3,7 +3,7 @@
 Reads the unified local environment config (`kb-env.json`).
 """
 import argparse
-import fcntl
+import getpass
 import hashlib
 import json
 import os
@@ -14,6 +14,13 @@ import subprocess
 import sys
 import tempfile
 from uuid import uuid4
+
+if os.name == "nt":
+    import msvcrt
+    fcntl = None
+else:
+    import fcntl
+    msvcrt = None
 
 from runtime import database_query
 from runtime import log_search
@@ -88,7 +95,9 @@ def private_dir(p):
         raise ValueError("Private runtime directory cannot be a symlink")
     p.mkdir(mode=0o700, parents=True, exist_ok=True)
     st = p.stat()
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) & 0o077:
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError("Runtime directories must be owner-only")
+    if os.name != "nt" and (st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) & 0o077):
         raise ValueError("Runtime directories must be owner-only")
 
 
@@ -99,7 +108,8 @@ def write_once(path, value):
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        path.chmod(0o600)
+        if os.name != "nt":
+            path.chmod(0o600)
     except FileExistsError:
         if plain(path).read_bytes() != data:
             raise ValueError("Existing control file differs")
@@ -112,9 +122,14 @@ class Project:
         path = Path(path).absolute()
         self.root = path.parent.resolve()
         s = plain(path).stat()
-        uid = os.geteuid()
-        if s.st_uid != uid or stat.S_IMODE(s.st_mode) & 0o077:
-            raise ValueError("Configuration must belong to this OS user and be private (chmod 600)")
+        if os.name != "nt":
+            uid = os.geteuid()
+            if s.st_uid != uid or stat.S_IMODE(s.st_mode) & 0o077:
+                raise ValueError("Configuration must belong to this OS user and be private (chmod 600)")
+            subject = f"uid-{uid}"
+        else:
+            user = re.sub(r"[^A-Za-z0-9_.-]+", "_", getpass.getuser()).strip("_") or "win"
+            subject = f"user-{user}"
         config = load_json(path)
         check_fields(
             config,
@@ -122,7 +137,7 @@ class Project:
             {"knowledge_skill", "apps_root", "logs", "databases"},
         )
         self.system = name(config["system"])
-        self.subject = f"uid-{uid}"
+        self.subject = subject
 
         apps = config["apps"]
         if not isinstance(apps, dict) or not apps or len({k.casefold() for k in apps}) != len(apps):
@@ -343,17 +358,35 @@ class Project:
     def locked(self, fn, *args, **kwargs):
         lock = self.storage["logs"] / ".diagnostics.lock"
         flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
-        with os.fdopen(os.open(lock, flags, 0o600), "a+") as f:
-            try:
-                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                raise ValueError("Another diagnostic command is running") from exc
-            try:
-                out = fn(*args, **kwargs)
-                self.log(fn.__name__, out["status"])
-                return out
-            finally:
-                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+        with os.fdopen(os.open(lock, flags, 0o600), "r+b") as f:
+            if os.name == "nt":
+                f.seek(0, os.SEEK_END)
+                if f.tell() == 0:
+                    f.write(b"\0")
+                    f.flush()
+                f.seek(0)
+                try:
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                except OSError as exc:
+                    raise ValueError("Another diagnostic command is running") from exc
+                try:
+                    out = fn(*args, **kwargs)
+                    self.log(fn.__name__, out["status"])
+                    return out
+                finally:
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                try:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as exc:
+                    raise ValueError("Another diagnostic command is running") from exc
+                try:
+                    out = fn(*args, **kwargs)
+                    self.log(fn.__name__, out["status"])
+                    return out
+                finally:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
 
     def log(self, action, status):
         p = self.storage["logs"] / "events.jsonl"

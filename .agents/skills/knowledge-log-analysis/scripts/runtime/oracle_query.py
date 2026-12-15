@@ -61,9 +61,14 @@ ORDER BY k.constraint_name,c.position
 
 
 def validate(spec):
-    needed = {"engine","system","application","environment","host","service_name","username","password_env"}
-    if not needed <= set(spec) <= needed | {"port","ca_file_env"}:
-        raise ValueError("Oracle19c needs a host, service, read-only username and password environment reference")
+    needed = {"engine","system","application","environment","host","service_name","username"}
+    optional = {"port","password","password_env","ca_file","ca_file_env"}
+    if not needed <= set(spec) <= needed | optional:
+        raise ValueError("Oracle19c needs a host, service, read-only username and password or password_env")
+    if ("password" in spec) == ("password_env" in spec):
+        raise ValueError("Oracle19c needs exactly one of password or password_env")
+    if "ca_file" in spec and "ca_file_env" in spec:
+        raise ValueError("Specify at most one of ca_file or ca_file_env")
     for k, rx in (("host",r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}"),("service_name",r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")):
         if not isinstance(spec[k],str) or not re.fullmatch(rx,spec[k]):
             raise ValueError("Use an Oracle host and service name, not a DSN")
@@ -71,6 +76,10 @@ def validate(spec):
         raise ValueError("Oracle requires a dedicated non-admin account")
     if type(spec.get("port",2484)) is not int or not 1 <= spec.get("port",2484) <= 65535:
         raise ValueError("Invalid Oracle TCPS port")
+    if "password" in spec and (not isinstance(spec["password"],str) or not 1 <= len(spec["password"]) <= 1024 or any(c in spec["password"] for c in "\x00\r\n")):
+        raise ValueError("Oracle password must be a non-empty single-line string")
+    if "ca_file" in spec and (not isinstance(spec["ca_file"],str) or not 1 <= len(spec["ca_file"]) <= 500 or any(c in spec["ca_file"] for c in "\x00\r\n")):
+        raise ValueError("Oracle ca_file must be a valid file path")
     for key in ("password_env","ca_file_env"):
         if key in spec and (not isinstance(spec[key],str) or not ENV.fullmatch(spec[key])):
             raise ValueError("Use an environment variable reference, not a secret value")
@@ -187,13 +196,16 @@ def open_session(spec):
         raise ValueError("Install the optional python-oracledb driver for Oracle 19c") from None
     if not oracledb.is_thin_mode():
         raise ValueError("This Oracle adapter requires python-oracledb Thin mode")
-    secret=os.environ.get(spec["password_env"])
+    secret = spec["password"] if "password" in spec else os.environ.get(spec["password_env"])
     if not secret:
-        raise ValueError("Oracle password reference is not configured")
-    trust=spec.get("ca_file_env")
-    ca=os.environ.get(trust) if trust else None
-    if trust and not ca:
-        raise ValueError("Oracle trusted CA file reference is not configured")
+        raise ValueError("Oracle password is not configured")
+    if "ca_file" in spec:
+        ca = spec["ca_file"]
+    else:
+        trust = spec.get("ca_file_env")
+        ca = os.environ.get(trust) if trust else None
+        if trust and not ca:
+            raise ValueError("Oracle trusted CA file reference is not configured")
     try:
         ctx=ssl.create_default_context(cafile=ca)
     except (OSError,ValueError):

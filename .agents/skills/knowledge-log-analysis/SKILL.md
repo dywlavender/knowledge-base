@@ -9,7 +9,8 @@ description: 查询已登记的应用日志或只读诊断数据库，或分析�
 
 ## 内置查询工具
 
-本 Skill 自带零侵入只读诊断 CLI：`scripts/diagnostics.py`（相对于本 Skill 目录，默认位于 `.agents/skills/knowledge-log-analysis/scripts/diagnostics.py`），统一读取工作区本机私有配置 `kb-env.json`（可通过 `--env` 或 `--config` 指定路径）。
+- **Web 托管环境优先**：若当前工具列表已提供受控只读诊断工具（`wf_diag_list_log_sources`、`wf_diag_search_logs`、`wf_diag_describe_db`、`wf_diag_query_db`），**直接调用这些工具**完成查源、查日志、查表结构和只读查库；不要尝试用 shell 运行 `diagnostics.py`，也不要尝试直接读取 `kb-env.json`（由服务端统一加载并做权限隔离）。若工具返回无日志/数据库权限，直接向用户说明缺少对应授权。
+- **本地 CLI 环境**：本 Skill 自带零侵入只读诊断 CLI：`scripts/diagnostics.py`（相对于本 Skill 目录，默认位于 `.agents/skills/knowledge-log-analysis/scripts/diagnostics.py`），统一读取工作区本机私有配置 `kb-env.json`（可通过 `--env` 或 `--config` 指定路径）。
 
 - **应用日志检索**（完整参数、SFTP/HTTPS/本地模式与返回码见[日志查询参考](references/LOG-ANALYSIS.md)）：
   - 发现已登记的应用与日志源：`python3 -B <本Skill目录>/scripts/diagnostics.py --env kb-env.json list-log-sources [--system <系统> --application <应用>]`

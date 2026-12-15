@@ -1,0 +1,4 @@
+{"id":"qa-01","category":"code_qa","question":"额度扣减在哪里触发？","expected_skills":["loan-knowledge"],"expected_files":["loan/Limit.java"],"required_points":["指出扣减入口","说明幂等键"],"forbidden_errors":["把已下线的 LegacyLimit 当作入口"],"max_steps_target":8}
+{"id":"trace-01","category":"troubleshooting","question":"如何定位审批回调超时？","expected_skills":["knowledge-defect-analysis"],"expected_files":["loan/Callback.java"],"required_points":["指出超时配置","说明重试链路"],"forbidden_errors":["虚构日志字段"]}
+{"id":"review-01","category":"review","question":"评审重复放款风险","expected_skills":["knowledge-code-review"],"expected_files":["loan/Pay.java"],"required_points":["分析并发窗口","核查唯一约束"],"forbidden_errors":["将重试等同于幂等"]}
+{"id":"test-01","category":"test_design","question":"设计撤销审批的边界用例","expected_skills":["knowledge-test-design"],"expected_files":["loan/Cancel.java"],"required_points":["列出状态边界","说明预期结果"],"forbidden_errors":[]}

@@ -8,8 +8,9 @@ from ipaddress import ip_address
 from io import BytesIO
 import json
 import os
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -115,11 +116,17 @@ def endpoint(raw):
 
 
 def validate_remote(spec):
-    fields(spec, {"snapshot_url","manifest_url"}, {"token_env"})
+    fields(spec, {"snapshot_url","manifest_url"}, {"token","token_env"})
     origin, snap = endpoint(spec["snapshot_url"])
     other, receipt = endpoint(spec["manifest_url"])
     if origin != other or snap == receipt:
         raise ValueError("Snapshot and manifest must use two fixed files on the same HTTPS origin")
+    if "token" in spec and "token_env" in spec:
+        raise ValueError("Specify at most one of token or token_env")
+    if "token" in spec and (not isinstance(spec["token"],str) or not re.fullmatch(
+        r"[A-Za-z0-9._~+/-]{1,2048}={0,4}",spec["token"]
+    )):
+        raise ValueError("Remote export read-only token is unavailable or invalid")
     if "token_env" in spec and (not isinstance(spec["token_env"],str) or not re.fullmatch(
         r"[A-Z][A-Z0-9_]{0,79}",spec["token_env"]
     )):
@@ -162,25 +169,41 @@ def remote_export(spec):
     if "remote_export" not in spec:
         raise ValueError("No approved remote export is configured for this log source")
     remote = spec["remote_export"]
-    ref = remote.get("token_env")
-    token = os.environ.get(ref) if ref else None
-    if ref and (not token or not re.fullmatch(r"[A-Za-z0-9._~+/-]{1,2048}={0,4}",token)):
-        raise ValueError("Remote export read-only token is unavailable or invalid")
+    if "token" in remote:
+        token = remote["token"]
+        if not isinstance(token,str) or not re.fullmatch(r"[A-Za-z0-9._~+/-]{1,2048}={0,4}",token):
+            raise ValueError("Remote export read-only token is unavailable or invalid")
+    else:
+        ref = remote.get("token_env")
+        token = os.environ.get(ref) if ref else None
+        if ref and (not token or not re.fullmatch(r"[A-Za-z0-9._~+/-]{1,2048}={0,4}",token)):
+            raise ValueError("Remote export read-only token is unavailable or invalid")
     raw = fetch_remote(remote["manifest_url"],MAX_RECEIPT,token)
     data = fetch_remote(remote["snapshot_url"],MAX_BYTES,token)
     return raw,data
 
 
 def validate_sftp(cfg):
-    fields(cfg, {"username","identity_env","known_hosts_env"}, {"port","snapshot_path","manifest_path","file_discovery"})
+    fields(
+        cfg,
+        {"username"},
+        {"port","identity_file","identity_env","known_hosts_file","known_hosts_env","snapshot_path","manifest_path","file_discovery"},
+    )
     user = cfg["username"]
     if not isinstance(user,str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}",user):
         raise ValueError("SFTP requires a fixed read-only account name")
     port = cfg.get("port",22)
     if type(port) is not int or not 1<=port<=65535:
         raise ValueError("Invalid SFTP port")
+    if ("identity_file" in cfg) == ("identity_env" in cfg):
+        raise ValueError("SFTP requires exactly one of identity_file or identity_env")
+    if ("known_hosts_file" in cfg) == ("known_hosts_env" in cfg):
+        raise ValueError("SFTP requires exactly one of known_hosts_file or known_hosts_env")
+    for key in ("identity_file","known_hosts_file"):
+        if key in cfg and (not isinstance(cfg[key],str) or not 1<=len(cfg[key])<=500 or any(c in cfg[key] for c in "\x00\r\n")):
+            raise ValueError("SFTP key or known_hosts path is missing or unsupported")
     for key in ("identity_env","known_hosts_env"):
-        if not isinstance(cfg[key],str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,79}",cfg[key]):
+        if key in cfg and (not isinstance(cfg[key],str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,79}",cfg[key])):
             raise ValueError("Use environment variable names for SFTP key and known_hosts paths")
     if "manifest_path" in cfg and ("snapshot_path" not in cfg or cfg["snapshot_path"]==cfg["manifest_path"]):
         raise ValueError("An SFTP manifest requires a distinct snapshot path")
@@ -216,14 +239,35 @@ def discovery_rule(cfg):
     return pattern,allowed[cfg["date_format"]],tz
 
 
-def ssh_file(ref, private):
-    path = os.environ.get(ref,"")
-    if not re.fullmatch(r"/[A-Za-z0-9_./-]{1,500}",path):
+def ssh_file(ref, private, *, direct=False):
+    path = ref if direct else os.environ.get(ref, "")
+    if os.name == "nt":
+        if (
+            not re.fullmatch(r"[A-Za-z]:[/\\][A-Za-z0-9_./\\-]{1,500}", path)
+            or ".." in re.split(r"[/\\]", path)
+        ):
+            raise ValueError("SFTP key or known_hosts path is missing or unsupported")
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("SFTP requires protected key and known_hosts files")
+        return path
+    if not re.fullmatch(r"/[A-Za-z0-9_./-]{1,500}", path):
         raise ValueError("SFTP key or known_hosts path is missing or unsupported")
     st = os.lstat(path)
-    if not stat.S_ISREG(st.st_mode) or st.st_uid not in (0,os.geteuid()) or st.st_mode & (0o077 if private else 0o022):
+    if not stat.S_ISREG(st.st_mode) or st.st_uid not in (0, os.geteuid()) or st.st_mode & (0o077 if private else 0o022):
         raise ValueError("SFTP requires protected key and known_hosts files")
     return path
+
+
+def _windows_openssh_binary(name):
+    system_root = os.environ.get("SystemRoot") or r"C:\Windows"
+    candidate = os.path.join(system_root, "System32", "OpenSSH", f"{name}.exe")
+    if os.path.isfile(candidate):
+        return candidate
+    found = shutil.which(name)
+    if found:
+        return found
+    raise ValueError(f"SFTP client unavailable: {name}.exe not found")
 
 
 # Set a hard write limit in the child before replacing it with OpenSSH.
@@ -236,36 +280,51 @@ _LIMIT_SFTP = (
 
 
 def sftp_batch(host, cfg, path, limit, identity, known_hosts, *, listing=False):
-    filepath(path,absolute=True)
+    filepath(path, absolute=True)
     addr = ip_address(host)
-    if getattr(addr,"scope_id",None):
+    if getattr(addr, "scope_id", None):
         raise ValueError("Use an SFTP server IP without an interface suffix")
-    dest = f"[{addr}]" if addr.version==6 else str(addr)
+    dest = f"[{addr}]" if addr.version == 6 else str(addr)
     with tempfile.TemporaryDirectory(prefix="knowledge-sftp-") as tmp:
-        args = [sys.executable,"-I","-c",_LIMIT_SFTP,str(limit),"/usr/bin/sftp","-q","-F","/dev/null",
-                "-S","/usr/bin/ssh","-b","-","-P",str(cfg.get("port",22)),"-i",identity,
-                "-oBatchMode=yes","-oConnectTimeout=7","-oConnectionAttempts=1",
-                "-oStrictHostKeyChecking=yes","-oUpdateHostKeys=no",
-                "-oUserKnownHostsFile="+known_hosts,"-oGlobalKnownHostsFile=/dev/null",
-                "-oIdentitiesOnly=yes","-oIdentityAgent=none","-oPreferredAuthentications=publickey",
-                "-oClearAllForwardings=yes","-oProxyCommand=none","-oProxyJump=none",
-                "-oControlPath=none","-oPermitLocalCommand=no","-oForwardAgent=no",
-                cfg["username"]+"@"+dest]
-        command = ("ls -1 "+path+"\n") if listing else ("get "+path+" snapshot\n")
+        if os.name == "nt":
+            sftp_bin = _windows_openssh_binary("sftp")
+            ssh_bin = _windows_openssh_binary("ssh")
+            null_dev = "NUL"
+            prefix = [sftp_bin]
+        else:
+            ssh_bin = "/usr/bin/ssh"
+            null_dev = "/dev/null"
+            prefix = [sys.executable, "-I", "-c", _LIMIT_SFTP, str(limit), "/usr/bin/sftp"]
+        args = [
+            *prefix, "-q", "-F", null_dev,
+            "-S", ssh_bin, "-b", "-", "-P", str(cfg.get("port", 22)), "-i", identity,
+            "-oBatchMode=yes", "-oConnectTimeout=7", "-oConnectionAttempts=1",
+            "-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no",
+            "-oUserKnownHostsFile=" + known_hosts, "-oGlobalKnownHostsFile=" + null_dev,
+            "-oIdentitiesOnly=yes", "-oIdentityAgent=none", "-oPreferredAuthentications=publickey",
+            "-oClearAllForwardings=yes", "-oProxyCommand=none", "-oProxyJump=none",
+            "-oControlPath=none", "-oPermitLocalCommand=no", "-oForwardAgent=no",
+            cfg["username"] + "@" + dest,
+        ]
+        command = ("ls -1 " + path + "\n") if listing else ("get " + path + " snapshot\n")
         try:
             if listing:
-                with open(os.path.join(tmp,"snapshot"),"xb",opener=lambda p,f:os.open(p,f,0o600)) as out:
-                    status = subprocess.run(args,cwd=tmp,input=command.encode(),stdout=out,
-                                            stderr=subprocess.DEVNULL,timeout=14).returncode
+                with open(os.path.join(tmp, "snapshot"), "xb", opener=lambda p, f: os.open(p, f, 0o600)) as out:
+                    status = subprocess.run(
+                        args, cwd=tmp, input=command.encode(), stdout=out,
+                        stderr=subprocess.DEVNULL, timeout=14,
+                    ).returncode
             else:
-                status = subprocess.run(args,cwd=tmp,input=command.encode(),stdout=subprocess.DEVNULL,
-                                        stderr=subprocess.DEVNULL,timeout=14).returncode
-        except (OSError,subprocess.TimeoutExpired) as exc:
+                status = subprocess.run(
+                    args, cwd=tmp, input=command.encode(), stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, timeout=14,
+                ).returncode
+        except (OSError, subprocess.TimeoutExpired) as exc:
             raise ValueError("SFTP client unavailable or timed out") from exc
         if status:
             raise ValueError("SFTP read failed: check pinned host key, read access, path and file size limit")
-        data = read_file(tmp,("snapshot",))
-        if len(data)>limit:
+        data = read_file(tmp, ("snapshot",))
+        if len(data) > limit:
             raise ValueError("SFTP output exceeds the byte limit")
         return data
 
@@ -283,8 +342,8 @@ def discovered_logs(spec,start,end):
     days = [(first+timedelta(days=i)).strftime(fmt) for i in range((last-first).days+1)]
     matcher = re.compile(re.escape(pattern).replace(re.escape("{date}"),"(?:"+"|".join(map(re.escape,days))+")")
                          .replace(re.escape("{seq}"),r"[0-9]{1,6}"))
-    identity = ssh_file(cfg["identity_env"],True)
-    known_hosts = ssh_file(cfg["known_hosts_env"],False)
+    identity = ssh_file(cfg["identity_file"], True, direct=True) if "identity_file" in cfg else ssh_file(cfg["identity_env"], True)
+    known_hosts = ssh_file(cfg["known_hosts_file"], False, direct=True) if "known_hosts_file" in cfg else ssh_file(cfg["known_hosts_env"], False)
     host, directory = spec["server_ip"],spec["remote_path"]
     listing = sftp_batch(host,cfg,directory,256*1024,identity,known_hosts,listing=True)
     names = set()
@@ -319,8 +378,8 @@ def sftp_export(spec):
     cfg = spec.get("sftp_export")
     if cfg is None:
         raise ValueError("No approved SFTP source is configured")
-    identity = ssh_file(cfg["identity_env"],True)
-    known_hosts = ssh_file(cfg["known_hosts_env"],False)
+    identity = ssh_file(cfg["identity_file"], True, direct=True) if "identity_file" in cfg else ssh_file(cfg["identity_env"], True)
+    known_hosts = ssh_file(cfg["known_hosts_file"], False, direct=True) if "known_hosts_file" in cfg else ssh_file(cfg["known_hosts_env"], False)
     def get(path, limit):
         return sftp_read(spec["server_ip"],cfg,path,limit,identity,known_hosts)
     raw = get(cfg["manifest_path"],MAX_RECEIPT) if "manifest_path" in cfg else None
@@ -338,7 +397,41 @@ def instant(raw):
         raise ValueError("Invalid log timestamp") from exc
 
 
+def _read_file_windows(root, parts):
+    base = Path(root)
+    if base.is_symlink():
+        raise ValueError("Registered log snapshot is missing or inaccessible (links not allowed)")
+    base_resolved = base.resolve()
+    cur = base
+    for part in parts:
+        if not part or part in (".", "..") or "/" in part or "\\" in part:
+            raise ValueError("Registered log snapshot is missing or inaccessible (links not allowed)")
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError("Registered log snapshot is missing or inaccessible (links not allowed)")
+    try:
+        target = cur.resolve()
+        if not target.is_relative_to(base_resolved):
+            raise ValueError("Registered log snapshot is missing or inaccessible (links not allowed)")
+        raw_fd = os.open(str(target), os.O_RDONLY | getattr(os, "O_BINARY", 0))
+        with os.fdopen(raw_fd, "rb") as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+                raise ValueError("Log snapshot must be an owner-only regular file, not a link")
+            if before.st_size > MAX_BYTES:
+                raise ValueError("Log snapshot exceeds 8 MiB; first export a smaller time window")
+            data = stream.read(MAX_BYTES + 1)
+            after = os.fstat(stream.fileno())
+            if len(data) > MAX_BYTES or len(data) != before.st_size or (before.st_mtime_ns, before.st_ctime_ns) != (after.st_mtime_ns, after.st_ctime_ns):
+                raise ValueError("Use a stable, complete log snapshot, not a live file")
+            return data
+    except OSError as exc:
+        raise ValueError("Registered log snapshot is missing or inaccessible (links not allowed)") from exc
+
+
 def read_file(root, parts):
+    if os.name == "nt":
+        return _read_file_windows(root, parts)
     # Use directory-relative opens so symlinks, traversal and FIFOs cannot
     # redirect a request or hang a worker. Still run as the trusted operator.
     directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW

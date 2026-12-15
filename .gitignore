@@ -1,3 +1,6 @@
 .DS_Store
 /kb-env.json
 __pycache__/
+
+/evals/cases.local.jsonl
+/evals/results/

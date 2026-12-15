@@ -3,6 +3,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -126,7 +127,8 @@ def describe(root,spec,schema=None,table=None):
         with tempfile.TemporaryDirectory(prefix="kb-db-meta-") as tmp:
             db=Path(tmp)/"snapshot.sqlite"
             db.write_bytes(raw)
-            db.chmod(0o400)
+            if os.name != "nt":
+                db.chmod(0o400)
             with closing(sqlite3.connect(db.as_uri()+"?mode=ro&immutable=1",uri=True,timeout=0)) as conn:
                 conn.execute("PRAGMA trusted_schema=OFF")
                 end=monotonic()+2
@@ -168,7 +170,8 @@ def describe(root,spec,schema=None,table=None):
 def sanitized_copy(raw, temp_root, tables):
     original = temp_root / "source.sqlite"
     original.write_bytes(raw)
-    original.chmod(0o400)
+    if os.name != "nt":
+        original.chmod(0o400)
     destination = temp_root / "allowed.sqlite"
     deadline = monotonic() + 2
     with closing(sqlite3.connect(original.as_uri()+"?mode=ro&immutable=1", uri=True, timeout=0)) as source, \
@@ -219,7 +222,8 @@ def run(root, spec, sql, params, limit):
     try:
         with tempfile.TemporaryDirectory(prefix="kb-db-") as tmp:
             db, tables = sanitized_copy(raw, Path(tmp), spec.get("tables"))
-            db.chmod(0o400)
+            if os.name != "nt":
+                db.chmod(0o400)
             with closing(sqlite3.connect(db.as_uri()+"?mode=ro&immutable=1", uri=True, timeout=0, cached_statements=0)) as conn:
                 conn.execute("PRAGMA trusted_schema=OFF")
                 conn.execute("PRAGMA query_only=ON")

@@ -601,3 +601,44 @@ class LogCli(unittest.TestCase):
         self.assertIn("no registered trace ID",self.cli("--trace-id","trace-42",source="access",ok=False))
         self.assertIn("no registered business ID",self.cli("--business-id","A-1",source="access",ok=False))
         self.assertIn("missing or inaccessible",self.cli(source="application",ok=False))
+
+    def test_inline_remote_token_and_sftp_file_paths_work_without_env_vars(self):
+        from unittest.mock import call, patch
+        from runtime.log_search import ssh_file, validate_remote, validate_sftp
+
+        remote = dict(
+            snapshot_url="https://logs.example.test/pilot/export.jsonl",
+            manifest_url="https://logs.example.test/pilot/manifest.json",
+            token="inlinetoken123",
+        )
+        validate_remote(remote)
+        with self.assertRaises(ValueError):
+            validate_remote({**remote, "token_env": "APP_LOG_READER"})
+
+        self.cfg["logs"]["sources"]["portal-api"]["application"]["remote_export"] = remote
+        self.save()
+        manifest = json.dumps(self.manifest()).encode()
+        data = self.fixture.read_bytes()
+        with patch.dict(os.environ, {}, clear=True), patch(
+            "runtime.log_search.fetch_remote", side_effect=[manifest, data]
+        ) as fetch:
+            out = self.remote_cli("--trace-id", "trace-42")
+        self.assertEqual(fetch.call_args_list, [
+            call("https://logs.example.test/pilot/manifest.json", 16384, "inlinetoken123"),
+            call("https://logs.example.test/pilot/export.jsonl", 8388608, "inlinetoken123"),
+        ])
+        self.assertNotIn("inlinetoken123", json.dumps(out))
+
+        key = self.root / "id_ed25519"
+        hosts = self.root / "known_hosts"
+        key.write_text("PRIVATE-KEY")
+        hosts.write_text("192.0.2.10 ssh-ed25519 AAAA\n")
+        key.chmod(0o600)
+        hosts.chmod(0o600)
+        sftp_cfg = dict(username="logreader", port=2222, identity_file=str(key), known_hosts_file=str(hosts))
+        validate_sftp(sftp_cfg)
+        with self.assertRaises(ValueError):
+            validate_sftp({**sftp_cfg, "identity_env": "LOG_KEY_PATH"})
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(ssh_file(str(key), True, direct=True), str(key))
+            self.assertEqual(ssh_file(str(hosts), False, direct=True), str(hosts))

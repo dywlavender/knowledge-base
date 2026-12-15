@@ -94,6 +94,27 @@ class OracleConnections(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Thin mode"):
                 adapter.open_session(spec)
 
+    def test_inline_password_and_ca_file_work_without_env_vars(self):
+        spec = dict(
+            engine="oracle19c", system="demo", application="portal", environment="test",
+            host="db.example.test", service_name="pdbtest", username="APP_READER",
+            password="inline-secret-pass", ca_file="/fixture/inline-ca.pem",
+        )
+        adapter.validate(spec)
+        with self.assertRaises(ValueError):
+            adapter.validate({**spec, "password_env": "KB_TEST_ONLY_PASSWORD"})
+        with self.assertRaises(ValueError):
+            adapter.validate({**spec, "ca_file_env": "KB_TEST_CA"})
+        driver = Mock(Error=DriverError)
+        driver.is_thin_mode.return_value = True
+        session = DriverSession()
+        driver.connect.return_value = session
+        with patch.dict("sys.modules", {"oracledb": driver}), patch.dict("os.environ", {}, clear=True), \
+                patch.object(adapter.ssl, "create_default_context") as trust:
+            self.assertIs(adapter.open_session(spec)[0], session)
+            trust.assert_called_once_with(cafile="/fixture/inline-ca.pem")
+            self.assertEqual(driver.connect.call_args.kwargs["password"], "inline-secret-pass")
+
 
 class OracleQuery(unittest.TestCase):
     def setUp(self):
