@@ -7,24 +7,16 @@ description: 查询已登记的应用日志或只读诊断数据库，或分析�
 
 日志检索和只读查库是排查具体故障时用于**补充运行证据的可选辅助能力**，不替代源码与业务知识 Skill；先读目标系统的 `.agents/skills/<系统>-knowledge/SKILL.md` 可快速确认涉及的应用目录、入口和状态流转。
 
-## 内置查询工具
+## 查询工具
 
-- **Web 托管环境优先**：若当前工具列表已提供受控只读诊断工具（`wf_diag_list_log_sources`、`wf_diag_search_logs`、`wf_diag_describe_db`、`wf_diag_query_db`），**直接调用这些工具**完成查源、查日志、查表结构和只读查库；不要尝试用 shell 运行 `diagnostics.py`，也不要尝试直接读取 `kb-env.json`（由服务端统一加载并做权限隔离）。若工具返回无日志/数据库权限，直接向用户说明缺少对应授权。
-- **本地 CLI 环境**：本 Skill 自带零侵入只读诊断 CLI：`scripts/diagnostics.py`（相对于本 Skill 目录，默认位于 `.agents/skills/knowledge-log-analysis/scripts/diagnostics.py`），统一读取工作区本机私有配置 `kb-env.json`（可通过 `--env` 或 `--config` 指定路径）。
+用户提供了日志片段时先直接分析。托管对话使用以下工具，禁止读取私有配置或绕过工具授权。工具不可用时说明缺少的能力。独立运行时使用本目录的 `scripts/diagnostics.py --env kb-env.json`，参数见[日志参考](references/LOG-ANALYSIS.md)和[数据库参考](references/DATABASE-QUERY.md)。
 
-- **应用日志检索**（完整参数、SFTP/HTTPS/本地模式与返回码见[日志查询参考](references/LOG-ANALYSIS.md)）：
-  - 发现已登记的应用与日志源：`python3 -B <本Skill目录>/scripts/diagnostics.py --env kb-env.json list-log-sources [--system <系统> --application <应用>]`
-  - 按时间窗和请求号/业务单号检索：`python3 -B <本Skill目录>/scripts/diagnostics.py --env kb-env.json search-logs [--sftp | --remote] --system <系统> --application <应用> --source <来源ID> --start <含时区时间> --end <含时区时间> [--trace-id <请求号> | --business-id <业务单号>]`
-  - 登记导出日志回执：`python3 -B <本Skill目录>/scripts/diagnostics.py --env kb-env.json register-log-export ...`
-- **只读数据库核对**（SQLite 快照 / Oracle 19c 只读连接、语法约束与时区对齐见[只读查库参考](references/DATABASE-QUERY.md)）：
-  - 查看已授权的表、列与注释：`python3 -B <本Skill目录>/scripts/diagnostics.py --env kb-env.json describe-db --system <系统> --application <应用> --environment <环境> [--schema <Schema> --table <表名>]`
-  - 执行参数化只读 `SELECT`（JSON 经 stdin 传入）：`python3 -B <本Skill目录>/scripts/diagnostics.py --env kb-env.json query-db --system <系统> --application <应用> --environment <环境>`
+1. `wf_diag_list_log_sources` 按应用和环境确认节点，再用 `wf_diag_list_log_files` 核对轮转文件。
+2. `wf_diag_search_logs` 用同一关键词查询目标节点。时间范围通过文件名初筛，再核对原文时间。按 `scanned_files` 和 `truncated` 说明实际覆盖范围。
+3. `wf_diag_read_log_lines` 根据文件名和命中行号展开异常堆栈。日志轮转后要重新确认行号。
+4. 需要查库时先 `wf_diag_describe_db` 确认表和字段，再用 `wf_diag_query_db` 按业务键绑定查询。库里当前值无法单独证明故障时的状态。
 
 ## 排查流程
-
-用户已给出日志片段或指定了可读的本地文件时，直接分析。用户要求查一次实际请求、手头没有记录或明确要补查实例时，先确认 `kb-env.json` 路径，再按上面命令及[日志查询参考](references/LOG-ANALYSIS.md)实际取数。
-
-系统或应用 ID 不明确时，先用 `list-log-sources` 找到已登记的应用和关联仓库，再列出目标应用的各实例来源。按请求的环境、来源用途、可查字段与传输方式选源，用 `search-logs` 执行查询。查 Linux 服务器上的已登记 SFTP 源时带 `--sftp`。同一应用多台实例使用同一时间窗和过滤条件。只有范围仍有歧义或时间窗缺失时才向用户补问；配置或工具不可用时说明具体缺口，标明哪些实例尚未查询。
 
 1. **核对事件。** 用请求号跟踪同一次请求，业务单号按原值精确匹配。每条关键事件保留来源、时间和行号，跨机器先对齐时区并留意时钟偏差。
 2. **找出最早有证据的异常或静默偏离。** 沿实际传值区分首次请求、重试和包装错误。若应用日志无 `ERROR` 堆栈但业务持续受阻或跳过，不止筛错误级别，应沿 `INFO` 轨迹核对成对动作（如加锁↔释放、开始↔结束、空数据早返回）是否缺失配对事件。有同环境、同版本的正常样本时，比较首次分歧。分开记录已查无命中、取不到的来源、轮转缺段、解析失败或结果截断。对覆盖不全的时段保留未知，不能仅凭时间相近断定因果。

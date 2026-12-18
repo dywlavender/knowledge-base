@@ -48,7 +48,7 @@ flowchart TB
         direction LR
         Env["kb-env.json (chmod 600，应用路径 + 可选日志/库配置)"]
         Code["本地多应用代码目录 (唯一事实源：app-a / app-b / app-c)"]
-        Ops["可选运行态只读源 (Linux 日志机 / Oracle 19c / SQLite)"]
+        Ops["可选运行态只读源 (Linux 日志机 / Oracle 19c / OceanBase Oracle)"]
     end
 
     Dev --> Skills
@@ -140,7 +140,7 @@ flowchart LR
 | [knowledge-code-review](.agents/skills/knowledge-code-review/SKILL.md) | 唯一使用本地应用仓 Git 的流程：先把需求逐条追溯到改后代码找漏实现，再用 `git diff` 管道喂给 `kb_check.py affected` 并按隐性规格核对改动，只读报告有证据的缺陷 |
 | [knowledge-test-design](.agents/skills/knowledge-test-design/SKILL.md) | 每个需求条款至少一条用例，结合隐性规格、业务分支与「常见坑」设计边界与回归用例，附条款覆盖表；只设计不运行 |
 | [knowledge-defect-analysis](.agents/skills/knowledge-defect-analysis/SKILL.md) | 复盘功能缺陷、测试失败或线上异常的根因与漏检原因，并将防复发核查点回写到对应文档的「常见坑」 |
-| [knowledge-log-analysis](.agents/skills/knowledge-log-analysis/SKILL.md) | 自包含的可选运行态排查 Skill：内置 [scripts/diagnostics.py](.agents/skills/knowledge-log-analysis/scripts/diagnostics.py)（`list-log-sources` / `search-logs` / `register-log-export` / `describe-db` / `query-db`）及 [日志查询参考](.agents/skills/knowledge-log-analysis/references/LOG-ANALYSIS.md)、[只读查库参考](.agents/skills/knowledge-log-analysis/references/DATABASE-QUERY.md)，共用 `kb-env.json` |
+| [knowledge-log-analysis](.agents/skills/knowledge-log-analysis/SKILL.md) | 自包含的可选运行态排查 Skill：内置 [scripts/diagnostics.py](.agents/skills/knowledge-log-analysis/scripts/diagnostics.py)（`list-log-sources` / `list-log-files` / `search-logs` / `read-log-lines` / `describe-db` / `query-db`）及 [日志查询参考](.agents/skills/knowledge-log-analysis/references/LOG-ANALYSIS.md)、[只读查库参考](.agents/skills/knowledge-log-analysis/references/DATABASE-QUERY.md)，共用 `kb-env.json` |
 
 ### 3. 业务知识 Skill 的标准形态（由 `knowledge-build` 产出）
 
@@ -213,4 +213,4 @@ python3 -B -m unittest discover -s tests -v
 2. **代码锚点校验的健壮性**：审阅 [kb_check.py](kb_check.py) 及 [tests/test_kb_check.py](tests/test_kb_check.py)，评估其在真实 Java / Spring / MyBatis XML / SQL / YAML / TypeScript / Python 多模块项目中的漏报、误报与路径解析边界。
 3. **配置契约一致性**：核对 [kb-env.example.json](kb-env.example.json)、[kb_check.py](kb_check.py)、[diagnostics.py](.agents/skills/knowledge-log-analysis/scripts/diagnostics.py) 及手册文档之间的字段命名、默认值、向后兼容与错误处理是否完全一致。
 4. **轻量维护闭环的抗腐化能力**：评估“无 Frontmatter / 无行号哈希 / 仅靠 `check` + `affected` + 研发顺手维护”这套低摩擦设计，在多人协作与高频迭代下可能失效的场景与最小补救措施。
-5. **可选诊断工具的只读安全边界**：检查 [knowledge-log-analysis/scripts/](.agents/skills/knowledge-log-analysis/scripts/diagnostics.py)（含 `runtime/log_search.py`、`database_query.py`、`oracle_query.py`）的只读 SQL 拦截、凭据隔离（仅读环境变量）、路径越界防护与报错提示。
+5. **可选诊断工具的只读安全边界**：检查 [knowledge-log-analysis/scripts/](.agents/skills/knowledge-log-analysis/scripts/diagnostics.py)（含 `runtime/log_search.py`、`database_query.py`、`oracle_query.py`）的只读 SQL 拦截、凭据隔离（私有配置或环境变量）、路径越界防护与报错提示。

@@ -9,71 +9,66 @@
     },
     "loan-batch": {
       "path": "loan-batch",
-      "description": "贷款日终批任务与外发"
+      "description": "贷款日终批任务"
     }
   },
   "logs": {
-    "storage_dir": ".kb-local/logs",
+    "audit_dir": ".kb-local/diagnostics",
     "sources": {
       "loan-api": {
-        "application": {
-          "server_ip": "192.0.2.10",
-          "remote_path": "/var/log/loan-api/application.log",
-          "local_file": "application.jsonl",
-          "description": "UAT 第一台实例的接口异常及请求跟踪",
-          "sftp_export": {
-            "username": "logreader",
-            "identity_env": "LOAN_LOG_KEY_FILE",
-            "known_hosts_env": "LOAN_LOG_KNOWN_HOSTS"
-          },
-          "format": {
-            "kind": "jsonl",
-            "description": "UTF-8，每行一条事件；时间带时区",
-            "fields": {
-              "timestamp": "time",
-              "level": "level",
-              "trace_id": "traceId",
-              "business_id": "loanId",
-              "error_code": "errorCode"
-            }
-          }
+        "uat-node1": {
+          "environment": "uat",
+          "host": "192.0.2.11",
+          "port": 22,
+          "username": "logreader",
+          "password": "your_ssh_password",
+          "log_dir": "/var/log/loan-api",
+          "file_globs": [
+            "*.log",
+            "*.log.*"
+          ],
+          "encoding": "utf-8",
+          "strict_host_key_checking": false,
+          "description": "UAT 节点 1 应用日志（含按天 .gz 归档）"
         },
-        "application-b": {
-          "server_ip": "192.0.2.11",
-          "remote_path": "/srv/loan-api/log/application.log",
-          "local_file": "application-b.jsonl",
-          "description": "UAT 第二台实例的接口异常及请求跟踪",
-          "sftp_export": {
-            "username": "logreader",
-            "identity_env": "LOAN_LOG_KEY_FILE",
-            "known_hosts_env": "LOAN_LOG_KNOWN_HOSTS"
-          },
-          "format": {
-            "kind": "jsonl",
-            "description": "UTF-8，每行一条事件；时间带时区",
-            "fields": {
-              "timestamp": "time",
-              "level": "level",
-              "trace_id": "traceId",
-              "business_id": "loanId",
-              "error_code": "errorCode"
-            }
-          }
+        "uat-node2": {
+          "environment": "uat",
+          "host": "192.0.2.12",
+          "port": 22,
+          "username": "logreader",
+          "password": "your_ssh_password",
+          "log_dir": "/var/log/loan-api",
+          "file_globs": [
+            "*.log",
+            "*.log.*"
+          ],
+          "description": "UAT 节点 2 应用日志"
         }
       }
     }
   },
   "databases": {
-    "loan-uat-ro": {
+    "loan-uat-oracle": {
       "engine": "oracle19c",
       "app": "loan-api",
       "environment": "uat",
-      "host": "oracle-uat.example.test",
-      "port": 2484,
-      "service_name": "loan_uat.example.test",
-      "username": "LOAN_DIAG_RO",
-      "password_env": "LOAN_ORACLE_PASSWORD",
-      "ca_file_env": "LOAN_ORACLE_CA_FILE"
+      "protocol": "tcp",
+      "host": "192.0.2.50",
+      "port": 1521,
+      "service_name": "orclpdb1",
+      "username": "LOAN_RO",
+      "password": "your_oracle_password"
+    },
+    "loan-sit-ob": {
+      "engine": "oceanbase_oracle",
+      "app": "loan-api",
+      "environment": "sita",
+      "driver": "pymysql_ob",
+      "host": "192.0.2.60",
+      "port": 2883,
+      "schema": "LOAN_APP",
+      "username": "LOAN_RO@ob_oracle_tenant#ob_cluster",
+      "password": "your_ob_password"
     }
   }
 }

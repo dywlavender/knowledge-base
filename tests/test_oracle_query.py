@@ -1,11 +1,11 @@
-from decimal import Decimal
 import io
 import json
-from pathlib import Path
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 BASE = Path(__file__).resolve().parents[1]
@@ -67,7 +67,9 @@ class DriverCursor:
 class OracleConnections(unittest.TestCase):
     def test_registered_endpoint_uses_thin_tcps_and_reports_driver_codes(self):
         config = json.loads((Path(__file__).resolve().parents[1] / "kb-env.example.json").read_text())
-        spec = config["databases"]["loan-uat-ro"]
+        spec = config["databases"]["loan-uat-oracle"]
+        del spec["password"]
+        spec.update(protocol="tcps",password_env="KB_TEST_PASS",ca_file_env="KB_TEST_CA",port=2484)
         driver = Mock(Error=DriverError)
         driver.is_thin_mode.return_value = True
         session = DriverSession()
@@ -98,7 +100,7 @@ class OracleConnections(unittest.TestCase):
         spec = dict(
             engine="oracle19c", system="demo", application="portal", environment="test",
             host="db.example.test", service_name="pdbtest", username="APP_READER",
-            password="inline-secret-pass", ca_file="/fixture/inline-ca.pem",
+            protocol="tcps", password="inline-secret-pass", ca_file="/fixture/inline-ca.pem",
         )
         adapter.validate(spec)
         with self.assertRaises(ValueError):
@@ -150,7 +152,9 @@ class OracleQuery(unittest.TestCase):
         self.assertEqual(out["evidence_kind"],"live_read_only")
 
     def test_documented_business_time_projection_preserves_offset_for_log_comparison(self):
-        from runtime import database_query, log_search
+        from datetime import datetime, timezone
+
+        from runtime import database_query
         guide = BASE / ".agents/skills/knowledge-log-analysis/references/DATABASE-QUERY.md"
         example = next(line for line in guide.read_text().splitlines() if line.startswith('{"sql":"SELECT TO_CHAR(EVENT_TIME'))
         sql, params = database_query.request(io.BytesIO(example.encode()))
@@ -169,7 +173,7 @@ class OracleQuery(unittest.TestCase):
             result = adapter.read(self.spec, sql, params, 1)
         self.assertEqual(self.session.commands[-1][1], params)
         self.assertEqual(result["rows"], [[formatted]])
-        self.assertEqual(log_search.instant(result["rows"][0][0]), log_search.instant("2026-11-24T02:01:00Z"))
+        self.assertEqual(datetime.fromisoformat(result["rows"][0][0]), datetime(2026,11,24,2,1,tzinfo=timezone.utc))
 
     def test_rejects_nonread_and_unapproved_syntax_before_connection(self):
         cases=("DELETE FROM APP.APPLICATIONS", "CREATE TABLE x (id NUMBER)",

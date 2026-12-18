@@ -43,7 +43,7 @@
 
 从 [kb-env.example.json](../kb-env.example.json) 复制为本机私有的 `kb-env.json`（`chmod 600`，不要提交 Git），实现**「团队共享的业务知识 Skill」与「本机私有环境配置」彻底解耦**：
 * **基础必填（仅 4 项）**：`system`、`knowledge_skill`、`apps_root`、`apps`（支持一级目录、二级嵌套路径或散落绝对路径）；
-* **按需选填（不查日志/不查库可省略）**：`logs`（Linux SFTP / 本地日志机地址与格式）和 `databases`（Oracle 19c / SQLite 只读连接，密码与私钥仅填环境变量名）。
+* **按需选填（不查日志/不查库可省略）**：`logs`（Linux SSH 节点和只读目录）和 `databases`（Oracle 19c / OceanBase Oracle 只读连接，密码使用私有配置或环境变量）。
 
 ---
 
