@@ -114,7 +114,7 @@ def connect_python(host, port, user, password, schema):
         connect_timeout=5,
         read_timeout=12,
         write_timeout=12,
-        cursorclass=pymysql.cursors.SSCursor,
+        cursorclass=pymysql.cursors.Cursor,
     )
 
 
@@ -150,7 +150,8 @@ def open_ob(spec):
         else:
             import oracledb
 
-            oracledb.init_oracle_client(lib_dir=spec["lib_dir"])
+            if oracledb.is_thin_mode():
+                oracledb.init_oracle_client(lib_dir=spec["lib_dir"])
             raw = oracledb.connect(
                 host=host,
                 port=port,

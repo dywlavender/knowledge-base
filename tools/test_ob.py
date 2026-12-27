@@ -7,8 +7,9 @@ import sys
 from time import monotonic
 import warnings
 
-ROOT = Path(__file__).resolve().parent
-sys.path.insert(0,str(ROOT / "vendor" / "pymysql-1.2.4-py3-none-any.whl"))
+ROOT = Path(__file__).resolve().parents[1] / ".agents" / "skills" / "knowledge-log-analysis" / "scripts"
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "vendor" / "pymysql-1.2.4-py3-none-any.whl"))
 from runtime import oceanbase_oracle_query as ob
 
 def prompt(label,default=""):

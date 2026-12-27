@@ -60,6 +60,37 @@ def run_git(repo: Path, *args: str) -> str:
 
 
 class BusinessKnowledgeSkillTests(unittest.TestCase):
+    def test_partial_module_table_and_mixed_gradle_diff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skill = root / "knowledge"
+            (skill / "business").mkdir(parents=True)
+            (skill / "SKILL.md").write_text("# Loan\n")
+            (skill / "architecture.md").write_text("- `api/`\n迁移脚本见 `api/db/`\n")
+            for name in ("api", "core", "unused"):
+                (root / name).mkdir()
+            (root / "api/Loan.java").write_text("class Loan {}")
+            (root / "core/Amount.java").write_text("class Amount {}")
+            (root / "api/db").mkdir()
+            (skill / "business/payment.md").write_text(
+                "`api/Loan.java#Loan`\n`core/Amount.java#oldScale`\n"
+            )
+            _, out, _ = run_check(skill, root, "--json", "check", expect_code=1)
+            report = json.loads(out)
+            self.assertEqual(report["discovered_apps"], ["api", "core"])
+            self.assertEqual(report["checked_anchors"], 3)
+            self.assertEqual([i["target"] for i in report["issues"]], ["core/Amount.java#oldScale"])
+
+            _, out, _ = run_check(skill, root, "--json", "affected", "--stdin",
+                                  stdin_text="build.gradle\ncore/Amount.java\napi/db/prices.sql\n"
+                                             "./.github/workflows/build.yml\napi:.editorconfig\n")
+            report = json.loads(out)
+            self.assertEqual(report["unmapped_root_files"], ["build.gradle"])
+            self.assertEqual(report["changed_files"], ["core/Amount.java", "api/db/prices.sql",
+                                                        ".github/workflows/build.yml", "api/.editorconfig"])
+            self.assertEqual({d["doc"]: d["hits"][0]["match"] for d in report["affected_docs"]},
+                             {"architecture.md": "directory", "business/payment.md": "file"})
+
     def test_demo_skill_checks_cleanly_with_kb_env_json(self):
         self.assertEqual(list(DEMO.rglob(".git")), [])
         self.assertFalse((DEMO_SKILL / "docs").exists())
@@ -373,6 +404,60 @@ class BusinessKnowledgeSkillTests(unittest.TestCase):
             self.assertIn("真正的常见坑 A", pitfalls)
             self.assertIn("真正的常见坑 B", pitfalls)
             self.assertIn("老文档写 5 次", pitfalls)
+
+    def test_dollar_sign_identifiers_for_java_and_oracle_anchors(self):
+        with tempfile.TemporaryDirectory(prefix="kb-check-dollar-") as tmp:
+            root = Path(tmp).resolve()
+            shutil.copytree(DEMO, root, dirs_exist_ok=True)
+            skill = root / ".agents/skills/loan-knowledge"
+            sql_file = root / "loan-api/src/drawdown/Oracle$Diag.sql"
+            sql_file.write_text("SELECT SID FROM V$SESSION WHERE STATUS = 'ACTIVE';\n", encoding="utf-8")
+
+            doc = skill / "business/oracle-diag.md"
+            doc.write_text("# Oracle 诊断\n\n- 锚点：`loan-api/src/drawdown/Oracle$Diag.sql#V$SESSION`\n", encoding="utf-8")
+            _, out, _ = run_check(skill, root, "--json", "check")
+            self.assertEqual(json.loads(out)["status"], "ok")
+
+            # Ensure V$SESSION does not falsely match V$SESSION_WAIT
+            doc.write_text("# Oracle 诊断\n\n- 锚点：`loan-api/src/drawdown/Oracle$Diag.sql#V$SESSION_WAIT`\n", encoding="utf-8")
+            _, bad_out, _ = run_check(skill, root, "--json", "check", expect_code=1)
+            self.assertEqual([i["kind"] for i in json.loads(bad_out)["issues"]], ["missing_symbol"])
+
+    def test_bloat_warnings_are_non_blocking_and_catch_bloat_and_high_churn_dirs(self):
+        with tempfile.TemporaryDirectory(prefix="kb-check-bloat-") as tmp:
+            root = Path(tmp).resolve()
+            shutil.copytree(DEMO, root, dirs_exist_ok=True)
+            skill = root / ".agents/skills/loan-knowledge"
+            mig_dir = root / "loan-api/db/migration"
+            mig_dir.mkdir(parents=True, exist_ok=True)
+            (mig_dir / "V1__init.sql").write_text("SELECT 1;\n", encoding="utf-8")
+
+            # Make SKILL.md > 30 lines
+            skill_md = skill / "SKILL.md"
+            skill_md.write_text(
+                skill_md.read_text(encoding="utf-8") + "\n" + "\n".join(f"- extra line {i}" for i in range(32)) + "\n",
+                encoding="utf-8",
+            )
+            # Make an oversized business doc with a high-churn dir anchor
+            long_doc = skill / "business/long-flow.md"
+            long_doc.write_text(
+                "# 冗长流程\n\n- 迁移目录：`loan-api/db/migration`\n"
+                + "\n".join(f"- detail {i}" for i in range(210))
+                + "\n",
+                encoding="utf-8",
+            )
+            # Make an unanchored business doc
+            narrative = skill / "business/pure-narrative.md"
+            narrative.write_text("# 纯叙事文档\n\n这里没有任何代码锚点。\n", encoding="utf-8")
+
+            _, out, _ = run_check(skill, root, "--json", "check", expect_code=0)
+            res = json.loads(out)
+            self.assertEqual(res["status"], "ok")
+            kinds = {w["kind"] for w in res["bloat_warnings"]}
+            self.assertIn("skill_md_bloated", kinds)
+            self.assertIn("doc_too_long", kinds)
+            self.assertIn("high_churn_dir_anchor", kinds)
+            self.assertIn("unanchored_business_doc", kinds)
 
 
 if __name__ == "__main__":

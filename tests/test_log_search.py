@@ -35,6 +35,19 @@ class Search(unittest.TestCase):
                 self.assertIn("2:" + keyword, subprocess.check_output(["sh", "-c", cmd]).decode())
                 cmd = logs.read_command(s, name, "read-log-lines", dict(start_line=None, tail_lines=1), 0)
                 self.assertEqual(subprocess.check_output(["sh", "-c", cmd]), b"after\n")
+            # Verify files() listing command executes cleanly against a real POSIX shell (no fake mock).
+            real_ssh = Mock()
+            def real_exec(shell_cmd, timeout=5):
+                proc = subprocess.run(["sh", "-c", shell_cmd], capture_output=True, check=False)
+                chan = Mock()
+                buf = [proc.stdout]
+                chan.recv.side_effect = lambda n: buf.pop(0) if buf else b""
+                chan.exit_status_ready.return_value = True
+                chan.recv_exit_status.return_value = proc.returncode
+                return None, Mock(channel=chan), None
+            real_ssh.exec_command.side_effect = real_exec
+            listed = logs.files(real_ssh, {**s, "command_timeout": 5}, "*.log*")
+            self.assertEqual({item["file"] for item in listed}, {"a.log", "a.log.gz"})
 
     def test_cap(self):
         ssh = Mock()

@@ -23,8 +23,8 @@ SKIP_DIRS = {"_research", "__pycache__"}
 MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 # Match backticked `app/rel/path` or `app/rel/path#symbol` (with optional `()`) or `app/rel/path`（`symbol`）
 CODE_ANCHOR_RE = re.compile(
-    r"`([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+?)(?:#([A-Za-z0-9_.-]+)(?:\(\))?)?`"
-    r"(?:\s*[（(]\s*`([A-Za-z0-9_.-]+)(?:\(\))?`\s*[）)])?"
+    r"`([A-Za-z0-9_.$-]+/[A-Za-z0-9_./$-]+?)(?:#([A-Za-z0-9_.$-]+)(?:\(\))?)?`"
+    r"(?:\s*[（(]\s*`([A-Za-z0-9_.$-]+)(?:\(\))?`\s*[）)])?"
 )
 PITFALL_KEYWORD_RE = re.compile(r"(?:常见坑|踩坑|口径|待确认|注意事项|风险)")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
@@ -34,6 +34,13 @@ REGISTERED_APP_RE = re.compile(
     r"^\s*(?:[-*]|\|)\s*\*{0,2}`([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)/`\*{0,2}"
 )
 UNVERIFIED_RE = re.compile(r"\[未核验\]")
+HIGH_CHURN_DIR_RE = re.compile(
+    r"(?:^|/)(?:db/migration|sql/changelog|migrations?|changelog|tests?|__tests__|dist|build|target|node_modules)(?:/|$)",
+    re.I,
+)
+MAX_SKILL_MD_LINES = 30
+MAX_SKILL_MD_BYTES = 2200
+MAX_BUSINESS_DOC_LINES = 200
 
 
 def _iter_non_fenced_lines(text: str) -> list[tuple[int, str]]:
@@ -132,8 +139,6 @@ def parse_registered_apps(skill_dir: Path, apps_root: Path) -> dict[str, Path]:
             candidate = (apps_root / rel).resolve()
             if candidate.is_dir() and candidate.is_relative_to(apps_root):
                 registered[rel] = candidate
-        if registered:
-            return registered
     return registered
 
 
@@ -142,13 +147,23 @@ def resolve_app_paths(
     skill_dir: Path | None = None,
     env_app_paths: dict[str, Path] | None = None,
 ) -> dict[str, Path]:
-    """Return {app_id: local_dir_path} with precedence: kb-env.json > SKILL.md list > auto-discover."""
+    """Prefer configured paths, then documented apps, otherwise discover local apps."""
     if env_app_paths:
         return dict(env_app_paths)
     apps_root = apps_root.resolve()
     if skill_dir is not None:
         registered = parse_registered_apps(skill_dir, apps_root)
         if registered:
+            # A short architecture table often lists just the entry modules.
+            # Reuse the anchor parser so nested app names still take precedence.
+            local = {p.name: p.resolve() for p in apps_root.iterdir()
+                     if not p.name.startswith(".") and p.is_dir() and p.resolve().is_relative_to(apps_root)}
+            candidates = set(registered) | set(local)
+            for doc in iter_doc_files(skill_dir):
+                for anchor in extract_anchors(doc.read_text(encoding="utf-8"), candidates):
+                    app = anchor["app"]
+                    if app in local and anchor["symbol"]:
+                        registered[app] = local[app]
             return registered
     skip = {"knowledge", "__pycache__", "node_modules"}
     if (apps_root / "kb_check.py").is_file() and (apps_root / "kb-env.example.json").is_file():
@@ -173,9 +188,9 @@ def _symbol_in_text(symbol: str, text: str, *, suffix: str = "") -> bool:
         parts = [p for p in symbol.split(".") if p]
         if parts and all(re.search(rf"(?m)^\s*{re.escape(part)}\s*:", text) for part in parts):
             return True
-    if re.fullmatch(r"[A-Za-z0-9_]+", symbol):
+    if re.fullmatch(r"[A-Za-z0-9_$]+", symbol):
         return bool(
-            re.search(rf"(?<![A-Za-z0-9_]){re.escape(symbol)}(?![A-Za-z0-9_])", text)
+            re.search(rf"(?<![A-Za-z0-9_$]){re.escape(symbol)}(?![A-Za-z0-9_$])", text)
         )
     return symbol in text
 
@@ -331,6 +346,7 @@ def validate_skill(
     issues: list[dict[str, Any]] = []
     unverified_by_doc: dict[str, int] = {}
     unanchored_business_docs: list[str] = []
+    bloat_warnings: list[dict[str, Any]] = []
     total_links = 0
     total_anchors = 0
 
@@ -349,6 +365,36 @@ def validate_skill(
     for doc in doc_files:
         rel_doc = doc.relative_to(skill_dir).as_posix()
         text = doc.read_text(encoding="utf-8")
+        line_count = len(text.splitlines())
+        byte_size = len(text.encode("utf-8"))
+
+        if doc.name == "SKILL.md":
+            if line_count > MAX_SKILL_MD_LINES or byte_size > MAX_SKILL_MD_BYTES:
+                bloat_warnings.append(
+                    {
+                        "kind": "skill_md_bloated",
+                        "doc": rel_doc,
+                        "line": 1,
+                        "detail": (
+                            f"SKILL.md 体积偏大（{line_count} 行 / {byte_size} 字节，"
+                            f"建议 ≤{MAX_SKILL_MD_LINES} 行且 ≤{MAX_SKILL_MD_BYTES} 字节），"
+                            "请把细则下沉到下级文档避免常驻上下文膨胀"
+                        ),
+                    }
+                )
+        elif rel_doc.startswith("business/") and doc.name.upper() != "INDEX.MD":
+            if line_count > MAX_BUSINESS_DOC_LINES:
+                bloat_warnings.append(
+                    {
+                        "kind": "doc_too_long",
+                        "doc": rel_doc,
+                        "line": 1,
+                        "detail": (
+                            f"{rel_doc} 共 {line_count} 行（建议 ≤{MAX_BUSINESS_DOC_LINES} 行），"
+                            "建议拆篇互链或删减不防错的冗余叙述"
+                        ),
+                    }
+                )
 
         if doc.name != "SKILL.md":
             unverified_hits = len(UNVERIFIED_RE.findall(text))
@@ -379,6 +425,14 @@ def validate_skill(
         doc_anchors = extract_anchors(text, known_apps)
         if rel_doc.startswith("business/") and doc.name.upper() != "INDEX.MD" and not doc_anchors:
             unanchored_business_docs.append(rel_doc)
+            bloat_warnings.append(
+                {
+                    "kind": "unanchored_business_doc",
+                    "doc": rel_doc,
+                    "line": 1,
+                    "detail": f"{rel_doc} 未检测到有效代码锚点，疑似纯叙事文档，建议补锚点或清理",
+                }
+            )
 
         for anchor in doc_anchors:
             total_anchors += 1
@@ -406,6 +460,19 @@ def validate_skill(
                     }
                 )
                 continue
+            if target.is_dir() and HIGH_CHURN_DIR_RE.search(anchor["path"]):
+                bloat_warnings.append(
+                    {
+                        "kind": "high_churn_dir_anchor",
+                        "doc": rel_doc,
+                        "line": anchor["doc_line"],
+                        "target": f"{anchor['app']}/{anchor['path']}",
+                        "detail": (
+                            f"锚点指向高频追加目录 `{anchor['app']}/{anchor['path']}`，"
+                            "易在代码演进中产生大量无效维护告警，建议删除或改为具体文件锚点"
+                        ),
+                    }
+                )
             symbol = anchor["symbol"]
             if symbol:
                 if target.is_dir():
@@ -445,16 +512,17 @@ def validate_skill(
         "unverified_count": sum(unverified_by_doc.values()),
         "unverified_by_doc": unverified_by_doc,
         "unanchored_business_docs": unanchored_business_docs,
+        "bloat_warnings": bloat_warnings,
         "issues": issues,
     }
 
 
 def _norm_changed_file(raw: str, known_apps: set[str]) -> tuple[str, str]:
-    spec = raw.strip().lstrip("./")
+    spec = raw.strip().removeprefix("./")
     if ":" in spec:
         app, rel = spec.split(":", 1)
         app = app.strip().strip("/")
-        rel = Path(rel.strip()).as_posix().lstrip("./")
+        rel = Path(rel.strip()).as_posix().lstrip("/")
         if not app or not rel or ".." in Path(rel).parts:
             raise ValueError(f"Invalid changed file spec: {raw!r}")
         return app, rel
@@ -463,7 +531,7 @@ def _norm_changed_file(raw: str, known_apps: set[str]) -> tuple[str, str]:
         return matched
     if "/" in spec:
         app, rel = spec.split("/", 1)
-        rel = Path(rel.strip()).as_posix().lstrip("./")
+        rel = Path(rel.strip()).as_posix().lstrip("/")
         if app.strip() and rel and ".." not in Path(rel).parts:
             return app.strip(), rel
     raise ValueError(f"Expected '<app>/<path>' or '<app>:<path>', got {raw!r}")
@@ -483,8 +551,17 @@ def find_affected_docs(
         raise ValueError(f"Skill directory not found: {skill_dir}")
 
     known_apps = set(app_paths)
-    parsed_changes = [_norm_changed_file(raw, known_apps) for raw in changed_files if raw.strip()]
-    if not parsed_changes:
+    parsed_changes = []
+    root_files = []
+    for raw in changed_files:
+        spec = raw.strip().removeprefix("./")
+        if not spec:
+            continue
+        if "/" not in spec and ":" not in spec and spec not in {".", ".."}:
+            root_files.append(spec)
+            continue
+        parsed_changes.append(_norm_changed_file(spec, known_apps))
+    if not parsed_changes and not root_files:
         raise ValueError("Provide at least one changed file via --file or --stdin")
 
     known_apps |= {app for app, _ in parsed_changes}
@@ -503,7 +580,8 @@ def find_affected_docs(
                 if ch_rel == ap or ch_rel.startswith(ap + "/"):
                     target = f"{a['app']}/{a['path']}" + (f"#{a['symbol']}" if a["symbol"] else "")
                     hits.append(
-                        {"changed": f"{ch_app}/{ch_rel}", "anchor": target, "doc_line": a["doc_line"]}
+                        {"changed": f"{ch_app}/{ch_rel}", "anchor": target, "doc_line": a["doc_line"],
+                         "match": "file" if ch_rel == ap else "directory"}
                     )
         if hits:
             title_match = re.search(r"^#\s+(.+)$", text, re.M)
@@ -522,6 +600,7 @@ def find_affected_docs(
         "skill": str(skill_dir),
         "apps_root": str(resolved_apps),
         "changed_files": [f"{a}/{p}" for a, p in parsed_changes],
+        "unmapped_root_files": root_files,
         "affected_count": len(affected),
         "affected_docs": affected,
     }
@@ -554,6 +633,11 @@ def render_report_md(result: dict[str, Any]) -> str:
         lines.extend(["## 零锚点业务文档提醒（不阻塞通过，`affected` 无法反查命中）", ""])
         for doc in sorted(result["unanchored_business_docs"]):
             lines.append(f"- `{doc}`：未检测到有效代码锚点，请核对是否遗漏或格式有误")
+        lines.append("")
+    if result.get("bloat_warnings"):
+        lines.extend(["## 知识瘦身与减法提醒（不阻塞通过）", ""])
+        for item in result["bloat_warnings"]:
+            lines.append(f"- `{item['doc']}:{item['line']}` [{item['kind']}] {item['detail']}")
         lines.append("")
     return "\n".join(lines)
 
@@ -637,11 +721,20 @@ def main(argv: list[str] | None = None) -> int:
                         if res.get("unanchored_business_docs")
                         else ""
                     )
+                    + (
+                        f"｜瘦身提醒 {len(res['bloat_warnings'])} 项"
+                        if res.get("bloat_warnings")
+                        else ""
+                    )
                 )
                 for item in res["issues"]:
                     print(f"  - {item['doc']}:{item['line']} [{item['kind']}] {item['detail']}")
                 for doc in res.get("unanchored_business_docs") or []:
                     print(f"  ! [提醒] {doc} 未检测到有效代码锚点（affected 无法反查命中）")
+                for warn in res.get("bloat_warnings") or []:
+                    if warn["kind"] == "unanchored_business_doc":
+                        continue
+                    print(f"  ! [瘦身] {warn['doc']}:{warn['line']} [{warn['kind']}] {warn['detail']}")
             return 0 if res["status"] == "ok" else 1
 
         if args.cmd == "affected":
@@ -657,13 +750,19 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(res, ensure_ascii=False, indent=2))
             else:
                 print(
-                    f"变动文件 {len(res['changed_files'])} 个 -> 命中 {res['affected_count']} 篇知识文档："
+                    f"变动文件 {len(res['changed_files']) + len(res['unmapped_root_files'])} 个，"
+                    f"需复核 {res['affected_count']} 篇知识文档"
                 )
+                if res["unmapped_root_files"]:
+                    print("另有根目录文件未映射到应用，需单独核对：" + "、".join(res["unmapped_root_files"]))
                 for doc in res["affected_docs"]:
-                    anchors = "、".join(
-                        dict.fromkeys(f"{h['anchor']}(L{h['doc_line']})" for h in doc["hits"])
-                    )
-                    print(f"- {doc['doc']}（{doc['title']}）｜命中：{anchors}")
+                    print(f"- {doc['doc']}（{doc['title']}）")
+                    for kind, label in (("file", "文件直接引用"), ("directory", "目录范围提示")):
+                        hits = [h for h in doc["hits"] if h["match"] == kind]
+                        if hits:
+                            count = len({h["changed"] for h in hits})
+                            anchors = "、".join(dict.fromkeys(f"{h['anchor']}(L{h['doc_line']})" for h in hits))
+                            print(f"    {label}（涉及 {count} 个文件） {anchors}")
                     if doc["pitfalls"]:
                         for ln in doc["pitfalls"].splitlines():
                             print(f"    {ln}")

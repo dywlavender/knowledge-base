@@ -1,10 +1,9 @@
-import {spawn} from 'node:child_process'
 import {mkdtemp,readFile,writeFile,realpath,rm,mkdir} from 'node:fs/promises'
-import {join,resolve,relative,basename,dirname,isAbsolute} from 'node:path'
-import {existsSync,readFileSync} from 'node:fs'
+import {join,resolve,basename,dirname} from 'node:path'
 import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
 import {parseArgs} from 'node:util'
+import {runHeadless} from './dsh-runner.mjs'
 
 const here=dirname(fileURLToPath(import.meta.url))
 const mean=values=>values.reduce((n,x)=>n+x,0)/values.length
@@ -39,22 +38,84 @@ export function score(q,trace,judge){
 }
 
 const labels={pass:'通过率',coverage:'要点覆盖率',safe:'零红线通过率',skills:'Skill 命中率',recall:'必经文件召回率',
+ passAll:'全轮通过率 (Pass^N)',agreement:'结论一致率',pointStability:'要点稳定率',
  steps:'工具步数',search:'盲搜步数',errors:'工具错误',missing:'文件缺失',input:'输入 Token',output:'输出 Token',ms:'耗时 ms'}
+const PERCENT_KEYS=new Set(['pass','coverage','safe','skills','recall','passAll','agreement','pointStability'])
+
+export function stability(rows){
+ const byId=new Map()
+ for(const r of rows){
+   const key=`${r.side??''}\0${r.id}`
+   if(!byId.has(key))byId.set(key,{id:r.id,list:[]})
+   byId.get(key).list.push(r)
+ }
+ const multi=[...byId.values()].filter(({list})=>list.length>=2)
+ if(!multi.length)return {runs:byId.size?Math.max(...[...byId.values()].map(x=>x.list.length)):0,passAll:null,agreement:null,pointStability:null,flaky:[]}
+ let passAllCount=0,agreeCount=0,stablePoints=0,totalPoints=0
+ const flaky=[]
+ for(const {id,list} of multi){
+   const passes=list.map(r=>r.pass)
+   const passed=passes.filter(Boolean).length
+   const allPass=passed===list.length
+   const allSame=passed===0||allPass
+   if(allPass)passAllCount++
+   if(allSame)agreeCount++
+   const ptLen=Array.isArray(list[0]?.points)?list[0].points.length:0
+   let unstablePts=0
+   for(let i=0;i<ptLen;i++){
+     totalPoints++
+     const vals=new Set(list.map(r=>r.points?.[i]))
+     if(vals.size===1)stablePoints++
+     else unstablePts++
+   }
+   const covs=list.map(r=>r.coverage).filter(Number.isFinite)
+   const minCov=covs.length?Math.min(...covs):null,maxCov=covs.length?Math.max(...covs):null
+   const spread=minCov!=null&&maxCov!=null?maxCov-minCov:0
+   if(!allSame||spread>=.25){
+     flaky.push({id,passed,total:list.length,minCoverage:minCov,maxCoverage:maxCov,unstablePoints:unstablePts,passFlaky:!allSame})
+   }
+ }
+ return {
+   runs:Math.max(...multi.map(x=>x.list.length)),
+   passAll:passAllCount/multi.length,
+   agreement:agreeCount/multi.length,
+   pointStability:totalPoints?stablePoints/totalPoints:null,
+   flaky
+ }
+}
+
 export function summarize(rows){
+ const st=stability(rows)
  return Object.fromEntries(Object.keys(labels).map(k=>{
+   if(k==='passAll'||k==='agreement'||k==='pointStability')return [k,st[k]]
    const values=rows.map(r=>r[k]).filter(Number.isFinite)
    return [k,values.length?mean(values):null]
  }))
 }
 export function report(rows){
  const side=(name,id)=>rows.filter(r=>r.side===name&&(!id||r.id===id))
- const a=summarize(side('A')),b=summarize(side('B'))
+ const aRows=side('A'),bRows=side('B')
+ const a=summarize(aRows),b=summarize(bRows)
+ const stA=stability(aRows),stB=stability(bRows)
  const lines=['# 知识底座 A/B 回归评测','','|指标|Baseline|Candidate|差值|相对变化|','|---|---:|---:|---:|---:|']
  for(const [key,label] of Object.entries(labels)){
-   const percent=Object.keys(labels).indexOf(key)<5
+   const percent=PERCENT_KEYS.has(key)
    const fmt=n=>n==null?'—':percent?(100*n).toFixed(1)+'%':n.toFixed(2)
    const delta=a[key]==null||b[key]==null?null:b[key]-a[key]
    lines.push(['',label,fmt(a[key]),fmt(b[key]),delta===null?'—':percent?(delta*100).toFixed(1)+' 个百分点':fmt(delta),delta!==null&&a[key]?(delta/a[key]*100).toFixed(1)+'%':'—',''].join('|'))
+ }
+ lines.push('','## 稳定性波动预警（Flaky 题）','')
+ if(Math.max(stA.runs,stB.runs)<2){
+   lines.push('本次为单轮评测（`runs=1`），未统计跨轮稳定性；验证评审/问答稳定性请使用 `--runs 3`。')
+ } else {
+   const flakyLines=[]
+   for(const [tag,st] of [['Candidate (B)',stB],['Baseline (A)',stA]]){
+     for(const f of st.flaky){
+       const cov=f.minCoverage!=null?`覆盖率 ${(100*f.minCoverage).toFixed(0)}%–${(100*f.maxCoverage).toFixed(0)}%`:''
+       flakyLines.push(`- ${tag} · \`${f.id}\` · ${f.passed}/${f.total} PASS${cov?' · '+cov:''}${f.unstablePoints?` · ${f.unstablePoints} 项要点跨轮波动`:''}`)
+     }
+   }
+   lines.push(...(flakyLines.length?flakyLines:['无跨轮波动题目（全部多轮题目结论一致且覆盖率波动 < 25%）。']))
  }
  const groups={'退化预警':[],'提升案例':[],'其他题目':[]}
  for(const id of new Set(rows.map(r=>r.id))){
@@ -68,92 +129,8 @@ export function report(rows){
  return lines.join('\n')+'\n'
 }
 
-// npm's Windows launcher is a .cmd file. Start its JS entry without a shell.
-function launcher(bin) {
-  if(process.platform!=='win32'||/\.exe$/i.test(bin))return [bin]
-  const dirs=bin==='dsh'?process.env.PATH.split(';'):[dirname(resolve(bin))]
-  for(const dir of dirs){
-    if(existsSync(join(dir,'dsh.exe')))return [join(dir,'dsh.exe')]
-    for(const modules of [join(dir,'node_modules'),resolve(dir,'..')]){
-      const pkg=join(modules,'@deepseek-ai','dsh','package.json')
-      if(!existsSync(pkg))continue
-      const {bin:entry}=JSON.parse(readFileSync(pkg,'utf8'))
-      return [process.execPath,resolve(dirname(pkg),typeof entry==='string'?entry:entry.dsh)]
-    }
-  }
-  throw Error('找不到 npm 安装的 DSH，请指定 --dsh-bin')
-}
-
-async function headless(cwd,roots,question,judge,opts){
- const home=await mkdtemp(join(tmpdir(),'kb-dsh-'))
- try {
-   const patch=join(home,'readonly.yml')
-   const layers=[
-    {id:'sandbox-policy',config:{mode:'read-only'}},
-    {id:'permission',config:{defaultPreset:'read-only'}},
-    {id:'tool-fs',config:{write:false,edit:false,readImage:false}},
-    {id:'skill-filesystem',config:{includeDefaultRoots:false,customSkillDirs:roots}},
-    {insert:[{id:'kb-eval-readonly',name:join(here,'readonly.mjs').replaceAll('\\','/')}]}
-   ]
-   await writeFile(patch,JSON.stringify(layers),{mode:0o600})
-   const args=['headless',...(opts.model?['--patch',resolve(opts.model)]:[]),'--patch',patch,'--json','-']
-   const env={...process.env,DSH_HOME:home,DSH_PERMISSION_MODE:'read-only',KB_READ_ROOTS:JSON.stringify([cwd,...roots]),KB_JUDGE:judge?'1':'0'}
-   for(const k of Object.keys(env)) if(/^WF_|^WORKFOLLOW_DSH_/.test(k))delete env[k]
-   const trace={calls:[],answer:'',input:null,output:null}
-   const start=Date.now()
-   await new Promise((ok,fail)=>{
-     const [exe,...prefix]=launcher(opts.bin)
-     const child=spawn(exe,[...prefix,...args],{cwd,env,windowsHide:true,stdio:['pipe','pipe','pipe']})
-     let pending='',completed=false,timedOut=false,error
-     const timer=setTimeout(()=>{timedOut=true;child.kill('SIGKILL')},opts.timeout*1000)
-     const calls=new Map()
-     function event(e){
-       if(e.type==='tool_call'){
-         const a=e.input??{},raw=a.file_path??a.path
-         const call={tool:e.tool,ok:false}
-         if(raw){
-           const file=resolve(cwd,a.repo??'.',raw)
-           const root=roots.find(dir=>{const r=relative(dir,file);return !isAbsolute(r)&&!r.startsWith('..')})??cwd
-           const path=norm(relative(root,file))
-           call.path=isAbsolute(path)||path.startsWith('..')||/^[a-z]:/i.test(path)?'[outside]':path
-         }
-         if(e.tool==='skill')call.skill=a.name??a.skill
-         calls.set(e.callId,call)
-         trace.calls.push(call)
-       } else if(e.type==='tool_result'&&calls.has(e.callId)){
-         const call=calls.get(e.callId)
-         call.ok=e.status==='completed'
-         call.missing=!call.ok&&/FS_NOT_FOUND|ENOENT|not found|does not exist/i.test(e.result)
-       } else if(e.phase==='step_end'&&e.usage){
-         const inTok=e.usage.inputTokens ?? (e.usage.uncachedInputTokens!=null||e.usage.cacheReadTokens!=null||e.usage.cacheWriteTokens!=null
-           ? (e.usage.uncachedInputTokens??0)+(e.usage.cacheReadTokens??0)+(e.usage.cacheWriteTokens??0) : null)
-         const outTok=e.usage.outputTokens ?? null
-         if(Number.isFinite(inTok)) trace.input=(trace.input??0)+inTok
-         if(Number.isFinite(outTok)) trace.output=(trace.output??0)+outTok
-       } else if(e.phase==='turn_end')completed=e.reason?.kind==='completed'
-       else if(e.type==='final')trace.answer=e.text
-       else if(e.type==='error')error='DSH 执行失败，请核对模型配置和 headless 版本'
-     }
-     child.stdout.setEncoding('utf8')
-     child.stdout.on('data',data=>{
-       const lines=(pending+data).split('\n')
-       pending=lines.pop()
-       for(const line of lines)if(line.trim())try{event(JSON.parse(line))}catch{error='无法解析 DSH 事件'}
-     })
-     child.stderr.resume()
-     child.on('error',fail)
-     child.on('close',code=>{
-       clearTimeout(timer)
-       if(timedOut||error||code||!completed||!trace.answer)fail(Error(timedOut?'单题超时':error||'DSH 没有正常完成，请检查模型环境变量、CLI 和 patch'))
-       else ok()
-     })
-     child.stdin.on('error',()=>{})
-     child.stdin.end(question)
-   })
-   trace.ms=Date.now()-start
-   return trace
- } finally {await rm(home,{recursive:true,force:true})}
-}
+const headless=(cwd,roots,question,judge,opts)=>
+  runHeadless(cwd,roots,question,{...opts,judge,homePrefix:'kb-dsh-',timeoutMessage:'单题超时'})
 
 async function main(){
  const keys=['workspace','cases','baseline-skills','candidate-skills','runs','timeout','concurrency','model-patch','dsh-bin']

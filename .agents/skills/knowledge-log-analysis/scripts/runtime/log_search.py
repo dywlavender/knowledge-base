@@ -186,15 +186,28 @@ def allowed(s, name):
 
 
 def files(ssh, s, pattern):
-    cmd = "find " + shlex.quote(s["log_dir"].rstrip("/")) + " -maxdepth 1 -type f -printf %b '%T@ %s %f\\0'"
+    log_dir = shlex.quote(s["log_dir"].rstrip("/"))
+    # Prefer GNU find -printf; fall back cleanly to Linux stat -c or BSD stat -f.
+    cmd = (
+        f"find {log_dir} -maxdepth 1 -type f -printf '%T@ %s %f\\0' 2>/dev/null "
+        f"|| find {log_dir} -maxdepth 1 -type f -exec stat -c '%Y %s %n' {{}} + 2>/dev/null "
+        f"|| find {log_dir} -maxdepth 1 -type f -exec stat -f '%m %z %N' {{}} + 2>/dev/null"
+    )
     raw, cut = command(ssh, s, cmd, MAX_NODE)
     if cut:
         raise OSError("Directory listing exceeds limit")
     out = []
-    for entry in raw.split(b"\0"):
+    entries = raw.split(b"\0") if b"\0" in raw else raw.splitlines()
+    prefix = s["log_dir"].rstrip("/") + "/"
+    for entry in entries:
         if not entry:
             continue
-        stamp, size, name = entry.decode("ascii", "replace").split(" ", 2)
+        parts = entry.decode("utf-8", "replace").strip().split(" ", 2)
+        if len(parts) != 3:
+            continue
+        stamp, size, name = parts
+        if name.startswith(prefix):
+            name = name[len(prefix) :]
         if (
             FILE.fullmatch(name)
             and ".." not in name
